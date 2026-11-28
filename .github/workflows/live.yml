@@ -39,7 +39,7 @@ jobs:
           python-version: "3.13"
       - run: |
           pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy==2.5.4 pandas==3.1.1 pyarrow==26.0.1 scipy==1.18.1 shapely==2.2.0 pyshp==3.1.8
+          pip install numpy==2.5.4 pandas==3.1.1 pyarrow==26.0.1 scipy==1.18.1 shapely==2.2.0 pyshp==3.1.8 aiohttp==3.14.5
       - name: Download the released models
         run: gh release download v2.0 --pattern "plume-*.npz" --dir data/bundle
         env:
