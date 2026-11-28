@@ -16,7 +16,9 @@ def read(path):
     z = np.load(path)
     meta = json.loads(str(z["meta"]))
     d = {k: z[k] for k in z.files if k != "meta" and not k.startswith("w/")}
-    d["X"], d["wind"] = d["X"].astype(np.float32), d["wind"].astype(np.float32)
+    for k in ("X", "wind", "XE", "FUT"):
+        if k in d:
+            d[k] = d[k].astype(np.float32)
     weights = {k[2:]: z[k] for k in z.files if k.startswith("w/")}
     return meta, d, weights
 
@@ -43,15 +45,16 @@ def hour_time(meta, t):
 def forecast(meta, d, weights, s, t):
     """[24, 3] ug/m3 for station s, issued at hour index t of the bundle window."""
     import torch
-    from .model import PlumeNet
-    from .train import Region
-    model = PlumeNet(meta["hidden"], meta["layers"], meta["mode"])
+    from .train import Region, build_model
+    inputs = tuple(meta.get("inputs", ()))
+    model = build_model(meta["hidden"], meta["layers"], meta["mode"], inputs)
     model.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()})
     model.eval()
-    R = Region(meta["region"], d=d)
+    R = Region(meta["region"], d=d, inputs=inputs)
     with torch.no_grad():
-        x, anchor, has, age, wind, _, _ = R.batch(torch.as_tensor([t]))
-        q, _ = model(x, R.static, anchor, has, age, R.g, wind)
+        tt = torch.as_tensor([t])
+        x, anchor, has, age, wind, _, _ = R.batch(tt)
+        q, _ = model(x, R.static, anchor, has, age, R.g, wind, R.ahead(tt))
     return from_z(q[0, s].numpy())
 
 

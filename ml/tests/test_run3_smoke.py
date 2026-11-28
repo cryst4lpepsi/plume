@@ -20,7 +20,8 @@ def write_region(root, region, n, rng):
     np.savez(root / "data/tensors" / f"{region}.npz", X=X, pm=pm, observed=np.ones((NH, n), bool), anchor=z, age=np.zeros((NH, n), np.float32),
              wind=rng.normal(size=(NH, n, 6)).astype(np.float32), cams=pm * 1.1, lat=lat, lon=lon, src=src, dst=dst, dist=dist, bear=bear,
              XE=rng.normal(size=(NH, n, 4)).astype(np.float32), FUT=FUT, FX=FX, SITE=rng.random((n, 4)).astype(np.float32))
-    st = [dict(id=i, iso="IN" if (region == "asia" and i % 2) else "DE", type="background") for i in range(n)]
+    st = [dict(id=i, name=f"S{i}", city="C", iso="IN" if (region == "asia" and i % 2) else "DE", country="X", lat=float(lat[i]),
+               lon=float(lon[i]), tz="Asia/Kolkata" if region == "asia" else "Europe/Berlin", type="background") for i in range(n)]
     (root / "data/processed" / f"{region}_stations.json").write_text(json.dumps(st))
 
 
@@ -53,3 +54,15 @@ def test_third_run_end_to_end(tmp_path, monkeypatch):
     assert {"plume", "plume_second_run_inputs", "plume_with_actual_weather", "persistence"} <= set(t)
     assert res["asia"]["slices"]["india"]["test"]["plume"]["seeds"] == 1
     assert res["europe"]["events"]["test"]["fireworks_nights"]["hours"] > 0
+
+
+def test_third_run_bundle_round_trip(tmp_path, monkeypatch):
+    """A bundle of a model with every input group carries those inputs and forecasts one station."""
+    test_third_run_end_to_end(tmp_path, monkeypatch)
+    from plume import bundle, predict
+    monkeypatch.setattr(bundle, "git_commit", lambda: "test")
+    f = bundle.pack("asia", "r3_sh_s0", out=tmp_path / "bundle")
+    meta, d, w = predict.read(f)
+    assert meta["inputs"] == ["cal", "fwx", "cams", "site", "events"] and {"XE", "FUT", "FX", "SITE"} <= set(d)
+    q = predict.forecast(meta, d, w, 1, 100)
+    assert q.shape == (24, 3) and np.isfinite(q).all()

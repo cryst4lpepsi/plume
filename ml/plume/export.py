@@ -1,16 +1,16 @@
 """Export the replay for the static frontend: Float16 binaries + a JSON index per region.
 
-python -m plume.export   -> web/public/data/{region}/..., results/replay_check.json
+python -m plume.export [--tag r3_sh_s0]   -> web/public/data/{region}/..., results/replay_check.json
+--tag exports that run instead of the one results/main.json chose (the third run's model, with its inputs)
 The replay covers the last 56 days of the test period; forecasts are issued every 6 h."""
-import json
+import argparse, json
 from collections import defaultdict
 from pathlib import Path
 import numpy as np
 import torch
 from .config import *
 from .data import load, git_commit
-from .model import PlumeNet
-from .train import Region, predict
+from .train import Region, predict, build_model
 from . import baselines as B
 
 OUT = Path("web/public/data")
@@ -29,15 +29,17 @@ def chosen_tag(region, chosen):
 
 
 def main():
+    ap = argparse.ArgumentParser(); ap.add_argument("--tag"); force = ap.parse_args().tag
     main_res = json.loads(Path("results/main.json").read_text())
     check = {"script": "ml/plume/export.py", "commit": git_commit(), "note": "MAE over the exported replay issues only (float32 source); check_export.py recomputes these from the shipped float16 files.",
              "replay_days": REPLAY_DAYS, "issue_step_h": STEP}
     total = 0
     for region in REGIONS:
         d = load(region)
-        chosen = main_res[region]["chosen"]
-        tag = chosen_tag(region, chosen)
+        chosen = main_res[region]["chosen"] if not force else force
+        tag = force or chosen_tag(region, chosen)
         cfg = json.loads(Path(f"data/runs/{tag}.json").read_text())
+        inputs = tuple(g for g in cfg.get("inputs", "").split(",") if g)
         st = json.loads(Path(f"data/processed/{region}_stations.json").read_text())
         n = len(st)
         orig = np.arange(REPLAY_START, NH - HORIZON, STEP)
@@ -48,9 +50,9 @@ def main():
             print("WARNING: no LightGBM predictions for", region, "- exporting NaN (provisional export only)")
         lg = np.load(lgf)[ti].astype(np.float32) if lgf.exists() else np.full(fc.shape[:3], np.nan, np.float32)
         # learned edge weights (attention x gate, last message-passing layer) for the same issues
-        model = PlumeNet(cfg["hidden"], cfg["layers"], cfg["mode"])
+        model = build_model(cfg["hidden"], cfg["layers"], cfg["mode"], inputs)
         model.load_state_dict(torch.load(f"data/runs/{tag}.pt"))
-        _, w = predict(model, Region(region), orig, want_edges=True)
+        _, w = predict(model, Region(region, inputs=inputs), orig, want_edges=True)
         att = np.clip(np.rint(w.astype(np.float32) * 255), 0, 255).astype(np.uint8)        # [O,E]
         obs = d["pm"][A0:NH].astype(np.float16)
         cams = d["cams"][A0:NH].astype(np.float16)
