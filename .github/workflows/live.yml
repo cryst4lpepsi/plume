@@ -1,0 +1,59 @@
+name: Live forecast
+
+# Every day: issue a forecast at 00 UTC from the released models and score the two before it.
+# Results go to the `live` branch (forecasts/, scores.json, latest.json), which the app reads.
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue hour, UTC, e.g. 2026-11-28T00 (default: 00 UTC today)"
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: live
+  cancel-in-progress: false
+
+jobs:
+  forecast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the live branch
+        run: |
+          if git ls-remote --exit-code --heads origin live > /dev/null; then
+            git fetch --depth 1 origin live
+            git worktree add live origin/live
+          else
+            git worktree add --detach live
+            git -C live checkout --orphan live-new
+            git -C live rm -rfq .
+          fi
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: |
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install numpy==2.5.4 pandas==3.1.1 pyarrow==26.0.1 scipy==1.18.1 shapely==2.2.0 pyshp==3.1.8
+      - name: Download the released models
+        run: gh release download v2.0 --pattern "plume-*.npz" --dir data/bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Forecast and score
+        run: PYTHONPATH=ml python -m plume.live --bundles data/bundle --out live ${{ inputs.issue && format('--issue {0}', inputs.issue) || '' }}
+        env:
+          OPENAQ_API_KEY: ${{ secrets.OPENAQ_API_KEY }}
+          FIRMS_MAP_KEY: ${{ secrets.FIRMS_MAP_KEY }}
+      - name: Publish to the live branch
+        working-directory: live
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -qm "Live forecast $(python -c 'import json; print(json.load(open("latest.json"))["issue"])')"
+          git push origin HEAD:live

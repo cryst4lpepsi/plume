@@ -16,10 +16,11 @@ with a P10 to P90 range. The same forecasts are shown two ways:
 - **Terminal**: a dense, keyboard-first layout that treats cities like tickers, with a scoreboard of the
   model against its baselines.
 
-A **Methods** page reports how good the model is, region by region, including where it loses.
+A **Methods** page reports how good the model is, region by region, including where it loses, and a
+**Live** page shows today's forecast and how the daily forecasts have scored since they started.
 
-The app is a **replay of a held-out test period** (September and October 2026), not a live service. It
-covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
+Globe and Terminal replay a **held-out test period** (September and October 2026). The Live page is the
+same model on today's readings, issued every morning. The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
 
 ![Globe](docs/screenshots/globe-observed-1440.png)
 
@@ -163,6 +164,21 @@ PYTHONPATH=ml python -m plume.predict data/bundle/plume-asia.npz --station Kanpu
 
 It prints the 24 hourly forecasts (P10, P50, P90) issued at that hour beside what was measured. The whole
 graph is run, because a station's forecast depends on its neighbours. Needs PyTorch (CPU is enough).
+
+### Live forecasts
+
+`.github/workflows/live.yml` runs every morning at 03:30 UTC. It fetches the last 72 hours of readings
+(OpenAQ and the EEA's up-to-date feed), weather (ECMWF IFS and GFS via Open-Meteo) and fires (NASA FIRMS),
+issues a forecast at 00 UTC with the v2.0 models, and scores the forecasts of the two days before against
+what was measured. Results go to the [`live` branch](https://github.com/cryst4lpepsi/plume/tree/live). To run
+it by hand, with `OPENAQ_API_KEY` and `FIRMS_MAP_KEY` set:
+
+```bash
+PYTHONPATH=ml python -m plume.live --bundles data/bundle --out live
+```
+
+The models were trained on ERA5 weather, which arrives five days late; DECISIONS.md has what the swap to
+forecast-model weather costs (under 0.5%).
 
 ## Layout
 

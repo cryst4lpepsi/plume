@@ -8,6 +8,7 @@ export function LensNav() {
     <nav className="lens" aria-label="Views">
       <NavLink to="/" end>Globe</NavLink>
       <NavLink to="/terminal">Terminal</NavLink>
+      <NavLink to="/live">Live</NavLink>
       <NavLink to="/methods">Methods</NavLink>
     </nav>
   )

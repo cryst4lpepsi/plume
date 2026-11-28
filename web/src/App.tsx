@@ -9,8 +9,10 @@ import { type Intro, IntroCtx, Loader } from './ui/Loader'
 
 const loadTerminal = () => import('./views/TerminalView')
 const loadMethods = () => import('./views/MethodsView')
+const loadLive = () => import('./views/LiveView')
 const TerminalView = lazy(loadTerminal)
 const MethodsView = lazy(loadMethods)
+const LiveView = lazy(loadLive)
 
 /** Resolves once the page draws `frames` frames in a row under 25 ms each, or after `cap` ms. The globe's first
  * frames compile shaders and build buffers; the wordmark should not start moving while that blocks the page. */
@@ -84,6 +86,7 @@ function Pages() {
             <Route path="/" element={<GlobeView />} />
             <Route path="/terminal" element={<TerminalView />} />
             <Route path="/methods" element={<MethodsView />} />
+            <Route path="/live" element={<LiveView />} />
           </Routes>
         </Suspense>
       </Page>
@@ -105,7 +108,7 @@ export default function App() {
   const booting = !(warm && (barFull || !first))
   const intro: Intro = booting ? 'boot' : entered ? 'done' : first ? 'fly' : 'letters'
   useEffect(() => {
-    loadTerminal(); loadMethods()   // fetch the other views' code meanwhile, so any route has its header ready
+    loadTerminal(); loadMethods(); loadLive()   // fetch the other views' code meanwhile, so any route has its header ready
     loadAll(setProgress).then(setDs).catch((e) => setErr(String(e.message ?? e)))
   }, [])
   // the view is mounted, hidden, as soon as the data is in; wait for it to settle before handing over

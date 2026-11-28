@@ -37,6 +37,21 @@
 .methods figure { margin: var(--s-5) 0; max-width: 66ch; }
 .methods figure.wide { max-width: 920px !important; }
 .methods figcaption { font-size: var(--t--1); color: var(--fg-3); margin-top: var(--s-2); line-height: 1.5; }
+/* Live: the methods layout, plus the city traces and score rows */
+.live-controls { margin-top: var(--s-6); max-width: none !important; }
+.live-empty { margin-top: var(--s-6); color: var(--fg-3) !important; }
+.live-table td, .live-table th { vertical-align: middle; }
+.live-table tbody th small, .live-table td small { color: var(--fg-3); font-size: 0.82em; margin-left: 2px; }
+.trace-cell { padding-top: 2px !important; padding-bottom: 2px !important; }
+.trace { display: block; margin-left: auto; }
+.trace .t-obs { fill: none; stroke: var(--fg-2); stroke-width: 1.25; }
+.trace .t-band { fill: var(--accent); opacity: 0.18; }
+.trace .t-p50 { fill: none; stroke: var(--accent); stroke-width: 1.5; }
+.trace .t-now { stroke: var(--rule); stroke-dasharray: 2 2; }
+.mt tr.prov th, .mt tr.prov td { color: var(--fg-3); }
+.mt tr.prov small { color: var(--fg-3); }
+.live-more { background: none; border: 1px solid var(--rule); border-radius: var(--r-1); color: var(--fg-2); padding: 6px 14px; font-size: var(--t--1); transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out); }
+.live-more:hover { background: var(--ink-2); color: var(--fg); }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-6); max-width: 1080px !important; }
 .pair figure { max-width: none; min-width: 0; }
 .caveat { border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: var(--s-4) 0 var(--s-2); margin: var(--s-6) 0 0; }
@@ -52,6 +67,7 @@
 .hline.s-lightgbm, .hline.s-dist { stroke: var(--fall); } .end-label.s-lightgbm, .end-label.s-dist { fill: var(--fall); } .sd.s-dist { fill: var(--fall); }
 .hline.s-cams { stroke: var(--pm-2); } .end-label.s-cams { fill: var(--pm-2); }
 .hline.s-seasonal_naive { stroke: var(--fg-3); } .end-label.s-seasonal_naive { fill: var(--fg-3); }
+.hline.s-persistence { stroke: var(--fg-2); } .end-label.s-persistence { fill: var(--fg-2); }
 
 @media (max-width: 760px) {
   .methods { padding: 0 var(--s-4) var(--s-7); }
