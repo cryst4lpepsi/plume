@@ -22,3 +22,18 @@ def test_chosen_setting_reaches_every_final_run():
         assert cmd[-2:] == ["--hidden", "128"]
     winter = [cmd for tag, cmd, _ in final_jobs([]) if "_winter_" in tag]
     assert len(winter) == 6 and all(cmd[cmd.index("--scheme") + 1] == "winter" for cmd in winter)
+
+
+def test_third_run_selection_rule(tmp_path, monkeypatch):
+    import json
+    from plume import queue as Q
+    monkeypatch.setattr(Q, "RUNS", tmp_path); monkeypatch.setattr(Q, "SELECT", tmp_path / "inputs.json")
+    val = {"none": 1.000, "cal": 0.990, "fwx": 0.960, "cams": 0.988, "site": 0.992, "events": 0.984}
+    for k, v in val.items():
+        (tmp_path / f"r3_arm_{k}.json").write_text(json.dumps({"best_val": v}))
+    assert Q.select_inputs() == ["cal", "fwx", "events"]     # cams 0.2% and site worse: dropped; events 0.6%: kept
+    jobs = Q.final3_jobs(["cal", "fwx"])
+    tags = [t for t, _, _ in jobs]
+    assert len(tags) == len(set(tags)) == 10
+    assert all(cmd[cmd.index("--inputs") + 1] == "cal,fwx" for t, cmd, _ in jobs if t.startswith(("r3_sh", "r3_shw")))
+    assert all("--inputs" not in cmd for t, cmd, _ in jobs if t.startswith("r3_ref"))

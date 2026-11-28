@@ -1,12 +1,21 @@
 """Assemble model-ready tensors per region from the processed observations, ERA5 and CAMS extracts.
 
-python -m plume.data  ->  data/tensors/{region}.npz (+ results/graph.json)"""
+python -m plume.data  ->  data/tensors/{region}.npz (+ results/graph.json)
+
+Besides the second run's inputs (X, 14 channels), each region carries the optional input groups of the third
+run, which plume.train switches on with --inputs (DECISIONS.md, third run):
+  XE  [T, N, 4]     extra past channels: CAMS (z), CAMS 7-day mean (z), public holiday, fireworks night
+  FUT [T, N, 11]    what is known about each hour ahead: local time of day and week (4), the weather that
+                    happened (5: u, v, temperature, humidity, precipitation, scaled as in X), holiday, fireworks
+  FX  [T, N, 2, 5]  the same five weather values as forecast one and two days earlier (plume_data.fcwx);
+                    NaN outside the validation and test months, which are the only hours it is used for
+  SITE [N, 4]       elevation, terrain roughness, city size, distance to the city centre (scaled)"""
 import json, subprocess
 from pathlib import Path
 import numpy as np
 import pandas as pd
 from .config import *
-from plume_data import firms
+from plume_data import firms, events as ev
 
 PROC, OM, OUT = Path("data/processed"), Path("data/om"), Path("data/tensors")
 
@@ -116,10 +125,60 @@ def build(region):
     # node wind summaries for the dynamic edge feature: now, 6 h mean, 24 h mean (u, v in m/s)
     wind = np.stack([u, v, rolling_mean(u, 6), rolling_mean(v, 6), rolling_mean(u, 24), rolling_mean(v, 24)], -1).astype(np.float32)
     src, dst, dist, bear, isolated = build_graph(lat, lon, MAX_KM[region])
+    extra = optional_inputs(st, cams, cal, u, v, t2, rh, pr, lat, lon)
     OUT.mkdir(parents=True, exist_ok=True)
     np.savez(OUT / f"{region}.npz", X=X, pm=pm, observed=valid & ~filled, anchor=anchor, age=age, wind=wind,
-             cams=cams.astype(np.float32), lat=lat, lon=lon, src=src, dst=dst, dist=dist, bear=bear)
+             cams=cams.astype(np.float32), lat=lat, lon=lon, src=src, dst=dst, dist=dist, bear=bear, **extra)
     return dict(graph_stats(region, len(st), src, dst, dist), fire_features=det is not None)
+
+
+FCWX = Path("data/fcwx")
+SITE = Path(__file__).resolve().parents[1] / "plume_data" / "site.json"
+FC_VARS = ("wind_speed_10m", "wind_direction_10m", "temperature_2m", "dew_point_2m", "precipitation")
+
+
+def scaled_weather(u, v, t2, rh, pr):
+    """The five weather values as X carries them, [T, N, 5]."""
+    return np.stack([u / 5, v / 5, (t2 - 10) / 10, rh, np.log1p(np.maximum(pr, 0))], -1).astype(np.float32)
+
+
+def forecast_weather(lat, lon):
+    """[T, N, 2, 5] archived forecasts (one and two days ahead) at each station's grid cell, or None if
+    plume_data.fcwx has not been run. A station more than one cell from any fetched cell gets NaN."""
+    if not (FCWX / "cells.json").exists():
+        return None
+    cells = np.array(json.loads((FCWX / "cells.json").read_text()))
+    d = haversine(lat[:, None], lon[:, None], cells[None, :, 0], cells[None, :, 1])
+    near, km = d.argmin(1), d.min(1)
+    out = np.full((NH, len(lat), 2, 5), np.nan, np.float16)
+    mag = lambda t: np.exp(17.625 * t / (243.04 + t))
+    for k, lead in enumerate((1, 2)):
+        a = {v: np.load(FCWX / f"d{lead}_{v}.npy")[near].T.astype(np.float32) for v in FC_VARS}     # [T, N]
+        spd, dirn = a["wind_speed_10m"], np.radians(a["wind_direction_10m"])
+        rh = np.clip(mag(a["dew_point_2m"]) / mag(a["temperature_2m"]), 0, 1)
+        w = scaled_weather(-spd * np.sin(dirn), -spd * np.cos(dirn), a["temperature_2m"], rh, a["precipitation"])
+        w[:, km > 40] = np.nan
+        out[:, :, k] = w.astype(np.float16)
+    return out
+
+
+def optional_inputs(st, cams, cal, u, v, t2, rh, pr, lat, lon):
+    """The third run's optional input groups (see the module docstring)."""
+    cz = to_z(np.maximum(np.nan_to_num(cams, nan=np.nanmedian(cams)), 0)).astype(np.float32)
+    events_ = ev.events(st, T0, NH)
+    XE = np.concatenate([cz[..., None], rolling_mean(cz, 168)[..., None], events_], -1).astype(np.float32)
+    FUT = np.concatenate([cal, scaled_weather(u, v, t2, rh, pr), events_], -1).astype(np.float32)
+    site = json.loads(SITE.read_text()) if SITE.exists() else {}
+    elev = np.array([site.get(str(s["id"]), [0, 0])[0] for s in st], np.float32)
+    rough = np.array([site.get(str(s["id"]), [0, 0])[1] for s in st], np.float32)
+    pop = np.array([s.get("city_pop") or 0 for s in st], np.float32)
+    ckm = np.array([s.get("city_km") or 0 for s in st], np.float32)
+    SITE_ = np.stack([elev / 1000, np.log1p(rough) / 5, np.log1p(pop) / 15, np.log1p(ckm) / 4], 1).astype(np.float32)
+    out = dict(XE=XE, FUT=FUT, SITE=SITE_)
+    fx = forecast_weather(lat, lon)
+    if fx is not None:
+        out["FX"] = fx
+    return out
 
 
 def graph_stats(region, n, src, dst, dist):

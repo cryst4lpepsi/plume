@@ -11,6 +11,9 @@ from .select import sqrt_quotas, farthest_point
 from .shortlist import POWER
 
 RAW, OUT = Path("data/raw_hourly"), Path("data/processed")
+# the stations of the published second run; when present, the same stations are kept, so a later run compares
+# with it directly and matches the archived weather forecasts fetched for them (plume_data.fcwx)
+PINNED = Path(__file__).with_name("stations_pinned.json")
 RAW_EEA = Path("data/raw_hourly_eea")
 OUT.mkdir(parents=True, exist_ok=True)
 NH = 730 * 24
@@ -140,6 +143,10 @@ def main():
         for iso, v in by.items():
             idx = farthest_point([c["lat"] for c in v], [c["lon"] for c in v], q[iso], [c["coverage"] for c in v])
             chosen += [v[i] for i in idx]
+        if PINNED.exists():
+            pin = set(json.loads(PINNED.read_text())[reg])
+            chosen = [c for c in cands if c["id"] in pin]
+            print(reg, f"pinned stations: {len(chosen)} of {len(pin)} found", flush=True)
         chosen.sort(key=lambda c: (c["iso"], -c["lat"]))
         stations, translit = [], []
         pm = np.full((NH, len(chosen)), np.nan, np.float32)

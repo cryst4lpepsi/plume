@@ -118,3 +118,19 @@ Notes behind the scores:
 - **Scoring follows the test-period rules.** A forecast is scored on hours that were really measured at stations with a reading in the 48 hours before issue, against persistence on the same hours. Yesterday's score is provisional and is redone the next morning, when late readings have arrived; then it is final.
 - **Results live on a separate `live` branch.** A daily commit of forecast files would bury the code history on `main`. The app reads `latest.json` from that branch at run time, so a new forecast needs no rebuild.
 - **Live data is written in the replay's format.** Each run also writes the live window (72 hours measured, 24 ahead, and the issues of today and the two days before) as the same binary files the replay uses. The Globe and the Terminal then show it through a Replay/Live switch with no second code path. The error layer works on the two earlier issues; the baselines are not run live, so their lines stay empty there.
+
+## Third run (written before any training)
+
+New inputs, each switched on and off so its effect is measured, with the rules fixed here before a result exists.
+
+- **The input groups.**
+  - `cal`: local time of day and week for each of the 24 hours ahead. The model had only the past 48 hours' calendar; this is known in advance and costs nothing.
+  - `fwx`: the weather of each hour ahead (wind, temperature, humidity, precipitation).
+  - `cams`: CAMS PM2.5 for the past 48 hours and its 7-day mean. A longer look-back was asked for; a 7-day mean adds it without lengthening the window.
+  - `site`: ground elevation, terrain roughness within 5 km (both from the open Terrarium tiles), city size and distance to the city centre.
+  - `events`: public holidays (the `holidays` package, per country, local date) and fireworks nights. The nights are listed in `ml/plume_data/events.py`: New Year's Eve, Diwali, Lunar New Year, Dussehra, Guy Fawkes Night, Bastille Day, Laxmi Puja.
+- **Forecast weather is never peeked at.** Training uses the weather that happened (ERA5). Validation, model selection and every test use what ECMWF IFS had forecast before the issue time, from Open-Meteo's archive of earlier runs: the run one day before the valid hour for up to 17 hours ahead, two days before beyond that, so no forecast is used before it could have been published. Test predictions with the weather that happened are saved too, to show what forecast errors cost. Live forecasts use the same rule. Boundary-layer height has no forecast archive and stays a past-only input.
+- **No CAMS forecasts.** Open-Meteo keeps individual CAMS runs only from late August 2026, after the training period. True CAMS forecasts would need the Copernicus data store; not this run.
+- **Same stations, same two years.** The 1,147 stations of the second run are pinned (`ml/plume_data/stations_pinned.json`), and the period stays November 2024 to October 2026 with the same splits. A third year was considered and left for later.
+- **Selection rule.** Six short runs of the shared model (seed 0, every 12th origin, 10 epochs): `none` (the second run's inputs), `cal`, and `cal` plus each other group. `cal` is kept if it lowers the mean validation loss over both regions by at least 0.5% against `none`; each other group if it does so against `cal`. Seed-to-seed variation in the second run was about 0.3%. Groups that pass are combined; the combination is not re-selected.
+- **Final runs.** The kept inputs with three seeds, main and winter. The second run's inputs again with three seeds on the same data, so the gain on test is measured on identical data. LightGBM gets exactly the kept inputs, with the same forecast-weather rule, so the comparison stays fair. The test sets are read once, after selection.

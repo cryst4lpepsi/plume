@@ -1,9 +1,15 @@
 """Run the whole training suite, 4 jobs at a time, skipping anything already finished.
-Safe to re-launch after an interruption: python -m plume.queue
+Safe to re-launch after an interruption: python -m plume.queue [--run 3]
 
-Order: the baselines and a small set of tuning runs start first. Once the tuning runs have finished, one
-setting is picked for both regions on validation loss and every remaining run uses it."""
-import json, subprocess, sys, time
+Second run (default): the baselines and a small set of tuning runs start first. Once the tuning runs have
+finished, one setting is picked for both regions on validation loss and every remaining run uses it.
+
+Third run (--run 3, DECISIONS.md "Third run"): which optional input groups to keep is decided first, by short
+runs of the shared model that each add one group, scored on validation with the archived forecast weather.
+A group stays if it lowers validation loss by at least MIN_KEEP. Then the chosen inputs are trained with three
+seeds (main and winter), the second run's inputs again with three seeds on the same data, and LightGBM with
+the chosen inputs."""
+import argparse, json, subprocess, sys, time
 from pathlib import Path
 
 R = {"eu": "europe", "as": "asia"}
@@ -66,6 +72,84 @@ def final_jobs(extra):
     return j
 
 
+# ---- third run -------------------------------------------------------------------------------------------
+SELECT = RUNS / "inputs.json"
+MIN_KEEP = 0.005     # a group must lower validation loss by this share to be kept (seed noise in run two: ~0.3%)
+EXTRA = ("fwx", "cams", "site", "events")
+E10 = ["--epochs", "10"]   # the second run's tuned setting
+
+
+def arm_jobs():
+    """Short selection runs of the shared model: none (the second run's inputs), cal, and cal plus each group."""
+    arms = {"none": "", "cal": "cal", **{g: f"cal,{g}" for g in EXTRA}}
+    return [job(f"r3_arm_{k}", "--regions", "europe", "asia", "--mode", "wind", "--seed", "0", "--stride", "12",
+                "--preds", "none", "--inputs", v, *E10) for k, v in arms.items()]
+
+
+def select_inputs():
+    """Apply the rule to the finished arms and write data/runs/inputs.json. Returns the kept groups."""
+    val = {j[0].removeprefix("r3_arm_"): json.loads(j[2].read_text())["best_val"] for j in arm_jobs()}
+    keep_cal = val["cal"] < val["none"] * (1 - MIN_KEEP)
+    kept = (["cal"] if keep_cal else []) + [g for g in EXTRA if val[g] < val["cal"] * (1 - MIN_KEEP)]
+    out = {"kept": kept, "min_keep": MIN_KEEP, "validation_loss": val,
+           "rule": "cal is kept if it beats none; each other group if cal plus it beats cal; by MIN_KEEP of validation loss",
+           "change_vs_reference": {"cal": val["cal"] / val["none"] - 1, **{g: val[g] / val["cal"] - 1 for g in EXTRA}}}
+    SELECT.write_text(json.dumps(out, indent=1))
+    print("inputs kept:", kept, {k: round(v, 4) for k, v in val.items()}, flush=True)
+    return kept
+
+
+def final3_jobs(kept):
+    inp = ",".join(kept)
+    j = []
+    for s in ("0", "1", "2"):
+        j.append(job(f"r3_sh_s{s}", "--regions", "europe", "asia", "--mode", "wind", "--seed", s, "--inputs", inp, *E10))
+        j.append(job(f"r3_shw_s{s}", "--regions", "europe", "asia", "--mode", "wind", "--seed", s, "--scheme", "winter", "--inputs", inp, *E10))
+        j.append(job(f"r3_ref_s{s}", "--regions", "europe", "asia", "--mode", "wind", "--seed", s, "--preds", "test", *E10))
+    # its own marker: results/baselines.json from the second run is in the repository and would count as done
+    j.append(("baselines", ["plume.baselines", "--inputs", inp], RUNS / "baselines_r3.done"))
+    return j
+
+
+def run_jobs(todo, slots, more=lambda: []):
+    """Run jobs `slots` at a time; `more()` is asked for new jobs whenever nothing is pending."""
+    live = []
+    while True:
+        live = [(t, p) for t, p in live if p.poll() is None]
+        if not todo and not live:
+            todo = more()
+            if not todo:
+                break
+        while todo and len(live) < slots:
+            tag, cmd, _ = todo.pop(0)
+            log = open(f"data/logs/{tag}.log", "w")
+            live.append((tag, subprocess.Popen([sys.executable, "-m", *cmd], stdout=log, stderr=subprocess.STDOUT)))
+            print(time.strftime("%H:%M:%S"), "start", tag, flush=True)
+        time.sleep(10)
+
+
+def main3(slots=4):
+    pending = lambda jobs: [x for x in jobs if not x[2].exists()]
+    stage = {"done": False}
+
+    def more():
+        if stage["done"]:
+            return []
+        if pending(arm_jobs()):
+            sys.exit("a selection run failed; see data/logs/r3_arm_*.log")
+        kept = json.loads(SELECT.read_text())["kept"] if SELECT.exists() else select_inputs()
+        stage["done"] = True
+        return pending(final3_jobs(kept))
+
+    first = pending(arm_jobs())
+    print(len(first), "selection runs to go", flush=True)
+    run_jobs(first, slots, more)
+    left = pending(final3_jobs(json.loads(SELECT.read_text())["kept"])) if SELECT.exists() else ["?"]
+    if left:
+        sys.exit(f"{len(left)} jobs did not finish; see data/logs/")
+    print("queue finished", flush=True)
+
+
 def main(slots=4):
     RUNS.mkdir(parents=True, exist_ok=True); Path("data/logs").mkdir(parents=True, exist_ok=True)
     pending = lambda jobs: [x for x in jobs if not x[2].exists()]
@@ -90,4 +174,6 @@ def main(slots=4):
     print("queue finished", flush=True)
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(); ap.add_argument("--run", type=int, default=2)
+    RUNS.mkdir(parents=True, exist_ok=True); Path("data/logs").mkdir(parents=True, exist_ok=True)
+    main3() if ap.parse_args().run == 3 else main()
