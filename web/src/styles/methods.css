@@ -38,7 +38,8 @@
 .methods figure.wide { max-width: 920px !important; }
 .methods figcaption { font-size: var(--t--1); color: var(--fg-3); margin-top: var(--s-2); line-height: 1.5; }
 /* Live: the methods layout, plus the city traces and score rows */
-.live-controls { margin-top: var(--s-6); max-width: none !important; }
+.live-controls { margin-top: var(--s-6); max-width: none !important; display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-4); }
+.live-globe { text-decoration: none; display: inline-block; }
 .live-empty { margin-top: var(--s-6); color: var(--fg-3) !important; }
 .live-table td, .live-table th { vertical-align: middle; }
 .live-table tbody th small, .live-table td small { color: var(--fg-3); font-size: 0.82em; margin-left: 2px; }

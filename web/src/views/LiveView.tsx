@@ -8,6 +8,7 @@ import { LIVE_URL, meanOver, useLive, type Live, type ScoreEntry } from '../lib/
 import { bandText, fmt } from '../lib/pm'
 import { HorizonChart } from '../charts/HorizonChart'
 import { LensNav, Segmented } from '../ui/bits'
+import { setState } from '../lib/store'
 import { Wordmark } from '../ui/Loader'
 
 /* The daily live forecast and how the earlier ones have scored. Station names come from the replay data,
@@ -141,7 +142,10 @@ export default function LiveView() {
         {!live && !error && <p className="live-empty" aria-live="polite">Loading the latest forecast…</p>}
         {live && (
           <>
-            <div className="live-controls"><Segmented label="Region" value={view} options={VIEWS} onChange={(v) => { setView(v); setAll(false) }} /></div>
+            <div className="live-controls">
+              <Segmented label="Region" value={view} options={VIEWS} onChange={(v) => { setView(v); setAll(false) }} />
+              {live.globe && <Link to="/" className="live-more live-globe" onClick={() => setState({ source: 'live', region: view })}>See it on the globe</Link>}
+            </div>
             <section>
               <h2>Next 24 hours</h2>
               <p>Cities ordered by their forecast peak. The trace shows the last 48 hours as measured, then the median forecast inside its P10 to P90 band; the vertical line is the issue time.</p>

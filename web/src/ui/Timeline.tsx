@@ -66,7 +66,9 @@ export function Timeline({ compact }: { compact?: boolean }) {
   // month/day ticks
   const ticks = useMemo(() => {
     const out: number[] = []
-    for (let t = min; t <= max; t++) { const d = hourToDate(ds.europe, t); if (d.getUTCHours() === 0 && (d.getUTCDate() === 1 || d.getUTCDate() === 15)) out.push(t) }
+    // the replay spans weeks and marks the 1st and 15th; the live window spans days and marks each midnight
+    const daily = max - min < 240
+    for (let t = min - 24; t <= max + 24; t++) { const d = hourToDate(ds.europe, t); if (d.getUTCHours() === 0 && (daily || d.getUTCDate() === 1 || d.getUTCDate() === 15)) out.push(t) }
     return out
   }, [ds, min, max])
   return (
@@ -76,7 +78,7 @@ export function Timeline({ compact }: { compact?: boolean }) {
           {playing ? <IconPause /> : <IconPlay />}
         </button>
         <p className="tl-date">
-          <span className="tl-replay">Replay</span>
+          <span className={`tl-replay${ds.europe.live ? ' is-live' : ''}`}>{ds.europe.live ? 'Live' : 'Replay'}</span>
           <time dateTime={date.toISOString()}>{utc(date)}</time>
         </p>
         <label className="tl-speed">

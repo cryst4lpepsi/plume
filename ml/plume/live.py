@@ -11,6 +11,9 @@ Writes into --out:
   forecasts/{date}.json   the issued forecast, kept 30 days (what the scores are computed from)
   scores.json             one entry per scored issue: MAE of the P50 by horizon, persistence MAE, P10-P90 coverage
   latest.json             what the app shows: the newest forecast, recent readings and the recent scores
+  globe/{region}/*        the live window in the replay's binary format (obs, wind, fc, att), so the Globe and
+                          the Terminal can show it: 72 h measured and 24 h ahead, with the issues of today and
+                          the two days before
 Needs OPENAQ_API_KEY and FIRMS_MAP_KEY. ml/plume/live_stations.json says where each station's readings come from."""
 import argparse, json, os, time
 from datetime import datetime, timezone
@@ -95,7 +98,7 @@ def inputs(meta, raw, t0, hours, wx, fires):
 
 
 def forecast(meta, weights, static, d, t):
-    """[N, 24, 3] ug/m3 issued at row t of the window."""
+    """[N, 24, 3] ug/m3 issued at row t of the window, and the learned edge weights [E] as 0-255 (as plume.export)."""
     pad = lambda a, fill: np.concatenate([a, np.full((HORIZON,) + a.shape[1:], fill, a.dtype)])
     dd = {**static, **{k: pad(v, np.nan if v.dtype.kind == "f" else False) for k, v in d.items()}}
     dd["X"] = np.nan_to_num(dd["X"]); dd["wind"] = np.nan_to_num(dd["wind"])
@@ -104,8 +107,9 @@ def forecast(meta, weights, static, d, t):
     R = Region(meta["region"], d=dd)
     with torch.no_grad():
         x, anchor, has, age, wind, _, _ = R.batch(torch.as_tensor([t]))
-        q, _ = model(x, R.static, anchor, has, age, R.g, wind)
-    return from_z(q[0].numpy())
+        q, w = model(x, R.static, anchor, has, age, R.g, wind)
+    att = np.zeros(len(static["src"]), np.uint8) if w is None else np.clip(np.rint(w[0].numpy() * 255), 0, 255).astype(np.uint8)
+    return from_z(q[0].numpy()), att
 
 
 def score(p, anchor, y, observed):
@@ -123,6 +127,34 @@ def r1(a):
     """Rounded to 0.1 ug/m3 for the files; missing values become null."""
     a = np.round(np.asarray(a, np.float64), 1)
     return np.where(np.isfinite(a), a, None).tolist()
+
+
+def write_globe(out, issue, t0, latest):
+    """The live window as the replay's binary files: hours t0 .. issue + 24, issues 48 h and 24 h before this
+    one and this one. An earlier issue missing from forecasts/ is written as NaN. Returns the timing the app needs."""
+    hours, origins = BACK + 1 + HORIZON, [issue - np.timedelta64(24 * k, "h") for k in (2, 1, 0)]
+    have = []
+    for region in REGIONS:
+        pm, wind, q, att = latest[region]["_globe"]
+        ids = latest[region]["ids"]; n = len(ids)
+        obs = np.full((hours, n), np.nan, np.float32); obs[:len(pm)] = pm
+        fc = np.full((len(origins), n, HORIZON, 3), np.nan, np.float32); fc[-1] = q
+        A = np.zeros((len(origins), len(att)), np.uint8); A[-1] = att
+        have = []
+        for k, o in enumerate(origins[:-1]):
+            f = out / "forecasts" / f"{str(o.astype('datetime64[D]'))}.json"
+            R = json.loads(f.read_text())["regions"][region] if f.exists() else None
+            have.append(R is not None and R["ids"] == ids)
+            if have[-1]:
+                fc[k] = np.array(R["p"], np.float64)
+                if len(R.get("att", [])) == len(att):
+                    A[k] = R["att"]
+        have.append(True)
+        w = np.clip(np.rint(np.nan_to_num(wind) * 8), -127, 127).astype(np.int8)
+        g = out / "globe" / region; g.mkdir(parents=True, exist_ok=True)
+        for name, arr in {"obs.f16": obs.astype(np.float16), "wind.i8": w, "fc.f16": fc.astype(np.float16), "att.u8": A}.items():
+            (g / name).write_bytes(np.ascontiguousarray(arr).tobytes())
+    return dict(t0=f"{t0}:00:00", hours=hours, originStart=24, originStep=24, origins=len(origins), issued=have)
 
 
 def main(argv=None):
@@ -145,8 +177,9 @@ def main(argv=None):
         static = {k: d[k] for k in ("lat", "lon", "src", "dst", "dist", "bear")}
         raw, origin = readings(st, sources, t0, hours, key_oaq)
         print(f"{region}: readings {time.time() - t_run:.0f}s", flush=True)
-        wx = src.weather(static["lat"], static["lon"], day(t0), day(issue))
+        wx = src.weather(static["lat"], static["lon"], day(t0), day(issue + np.timedelta64(HORIZON, "h")))
         off = int((t0 - np.datetime64(day(t0), "h")).astype(int))
+        ahead = np.stack([wx["u"], wx["v"]], -1)[off + hours:off + hours + HORIZON]      # forecast wind, for the globe only
         wx = {k: v[off:off + hours] for k, v in wx.items()}
         try:
             fires = src.firms_detections(region, key_firms, days=5)
@@ -154,10 +187,10 @@ def main(argv=None):
             print(f"FIRMS failed for {region}, fire features are zero this run: {e}", flush=True)
             fires = tuple(np.array([], t) for t in ("datetime64[h]", np.float32, np.float32, np.float32))
         D = inputs(meta, raw, t0, hours, wx, fires)
-        q = forecast(meta, weights, static, D, hours - 1)
+        q, att = forecast(meta, weights, static, D, hours - 1)
         print(f"{region}: weather, fires and forecast {time.time() - t_run:.0f}s", flush=True)
         anchor = from_z(D["anchor"][-1])
-        issued[region] = dict(ids=[s["id"] for s in st], p=r1(q), persistence=r1(anchor))
+        issued[region] = dict(ids=[s["id"] for s in st], p=r1(q), persistence=r1(anchor), att=att.tolist())
         seen48 = ~np.isnan(raw[-L_IN:]).all(0)
         cover[region] = dict(stations=len(st), with_reading_48h=int(seen48.sum()),
                              by_source={s: [int(seen48[[o == s for o in origin]].sum()), origin.count(s)] for s in ("eea", "openaq")})
@@ -165,6 +198,7 @@ def main(argv=None):
                               p10=r1(q[..., 0]), p50=r1(q[..., 1]), p90=r1(q[..., 2]),
                               recent=r1(D["pm"][-L_IN:].T), observed_last=r1(anchor))
         latest[region]["_obs"] = (D["pm"], D["observed"], [s["iso"] for s in st])
+        latest[region]["_globe"] = (D["pm"], np.concatenate([D["wind"][..., 0:2], ahead]), q, att)
     f = out / "forecasts" / f"{day(issue)}.json"
     f.write_text(json.dumps(dict(issue=f"{issue}:00Z", regions=issued), separators=(",", ":")))
 
@@ -196,13 +230,14 @@ def main(argv=None):
     scores = dict(sorted(scores.items())[-120:])
     scores_f.write_text(json.dumps(scores, separators=(",", ":")))
 
+    globe = write_globe(out, issue, t0, latest)
     for region in REGIONS:
-        latest[region].pop("_obs")
+        latest[region].pop("_obs"); latest[region].pop("_globe")
     recent = {k: v for k, v in list(scores.items())[-30:]}
     (out / "latest.json").write_text(json.dumps(dict(
         issue=f"{issue}:00Z", generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), coverage=cover,
         weather="ECMWF IFS (wind, temperature, dew point, precipitation) and GFS (boundary-layer height) via Open-Meteo",
-        regions=latest, scores=recent), separators=(",", ":")))
+        regions=latest, scores=recent, globe=globe), separators=(",", ":")))
     for old in (out / "forecasts").glob("*.json"):
         if old.stem < day(issue - np.timedelta64(24 * KEEP_DAYS, "h")):
             old.unlink()

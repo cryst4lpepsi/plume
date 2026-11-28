@@ -29,6 +29,7 @@ export interface RegionData extends RegionIndex {
   lgb: Float32Array    // [origins, n, 24]
   att: Uint8Array      // [origins, edges] learned edge weight (attention x gate) * 255
   pos: Float32Array    // [n, 3] unit vectors
+  live?: boolean       // today's forecast window rather than the replay
 }
 
 // IEEE 754 half -> float. Float16Array is not yet in every browser.
@@ -102,7 +103,7 @@ export async function loadAll(onProgress: (f: number) => void = () => {}): Promi
   return out
 }
 
-function build(idx: RegionIndex, b: Record<'obs' | 'cams' | 'wind' | 'fc' | 'lgb' | 'att', ArrayBuffer>): RegionData {
+export function build(idx: RegionIndex, b: Record<'obs' | 'cams' | 'wind' | 'fc' | 'lgb' | 'att', ArrayBuffer>): RegionData {
   const { obs, cams, wind, fc, lgb, att } = b
   const n = idx.stations.length
   const pos = new Float32Array(n * 3)

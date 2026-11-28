@@ -1,6 +1,8 @@
 // The daily live forecast, published by .github/workflows/live.yml to the repository's `live` branch.
 // Read at run time, so a new forecast shows without rebuilding the app.
 import { useEffect, useState } from 'react'
+import { REGIONS, build, type RegionData, type RegionKey } from './data'
+import type { DataSet } from './derive'
 
 export const LIVE_URL = import.meta.env.VITE_LIVE_URL ?? 'https://raw.githubusercontent.com/cryst4lpepsi/plume/live/latest.json'
 
@@ -18,17 +20,18 @@ export interface Live {
   coverage: Record<'europe' | 'asia', { stations: number; with_reading_48h: number; by_source: Record<string, [number, number]> }>
   regions: Record<'europe' | 'asia', LiveRegion>
   scores: Record<string, ScoreEntry>       // by issue time, oldest first
+  globe?: { t0: string; hours: number; originStart: number; originStep: number; origins: number; issued: boolean[] }
 }
 
 type State = { live: Live | null; error: string | null }
 let cache: Promise<Live> | null = null
+const fetchLive = () => (cache ??= fetch(LIVE_URL, { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Live> }).catch((e) => { cache = null; throw e }))
 
 export function useLive(): State {
   const [s, set] = useState<State>({ live: null, error: null })
   useEffect(() => {
     let on = true
-    cache ??= fetch(LIVE_URL, { cache: 'no-cache' }).then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json() as Promise<Live> })
-    cache.then((live) => on && set({ live, error: null }), (e) => { cache = null; if (on) set({ live: null, error: String(e.message ?? e) }) })
+    fetchLive().then((live) => on && set({ live, error: null }), (e) => { if (on) set({ live: null, error: String(e.message ?? e) }) })
     return () => { on = false }
   }, [])
   return s
@@ -39,4 +42,29 @@ export function meanOver(values: Num[], n: number[]): number {
   let s = 0, k = 0
   values.forEach((v, h) => { if (v != null && n[h]) { s += v * n[h]; k += n[h] } })
   return k ? s / k : NaN
+}
+
+/** Today's window in the replay's shape, so every view can show it: the replay's stations, cities and graph,
+ * with the live readings, wind, forecasts and edge weights. Baselines are not run live and stay empty. */
+let liveSet: Promise<DataSet> | null = null
+export function loadLiveSet(replay: DataSet): Promise<DataSet> {
+  liveSet ??= (async () => {
+    const live = await fetchLive()
+    const g = live.globe
+    if (!g) throw new Error('this forecast has no globe files yet')
+    const dir = LIVE_URL.replace(/[^/]*$/, '') + 'globe/'
+    const bin = (r: RegionKey, f: string) => fetch(dir + `${r}/${f}`, { cache: 'no-cache' }).then((x) => { if (!x.ok) throw new Error(`${f}: HTTP ${x.status}`); return x.arrayBuffer() })
+    const out = {} as DataSet
+    await Promise.all(REGIONS.map(async (r) => {
+      const R = replay[r]
+      if (live.regions[r].ids.some((id, j) => R.stations[j]?.id !== id)) throw new Error(`${r}: the live stations do not match the replay`)
+      const [obs, wind, fc, att] = await Promise.all(['obs.f16', 'wind.i8', 'fc.f16', 'att.u8'].map((f) => bin(r, f)))
+      const nan = (k: number) => new Uint16Array(k).fill(0x7e00).buffer       // float16 NaN
+      const idx = { ...R, t0: g.t0, hours: g.hours, leadIn: g.originStart, originStart: g.originStart, originStep: g.originStep, origins: g.origins }
+      const d: RegionData = build(idx, { obs, wind, fc, att, cams: nan(g.hours * R.n), lgb: nan(g.origins * R.n * R.horizons) })
+      out[r] = { ...d, live: true }
+    }))
+    return out
+  })().catch((e) => { liveSet = null; throw e })
+  return liveSet
 }

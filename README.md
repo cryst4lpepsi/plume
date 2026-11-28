@@ -19,8 +19,8 @@ with a P10 to P90 range. The same forecasts are shown two ways:
 A **Methods** page reports how good the model is, region by region, including where it loses, and a
 **Live** page shows today's forecast and how the daily forecasts have scored since they started.
 
-Globe and Terminal replay a **held-out test period** (September and October 2026). The Live page is the
-same model on today's readings, issued every morning. The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
+Globe and Terminal replay a **held-out test period** (September and October 2026), and switch to **Live**
+to show the same model on today's readings, issued every morning. The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
 
 ![Globe](docs/screenshots/globe-observed-1440.png)
 

@@ -4,7 +4,7 @@ import { useData } from '../App'
 import { Globe } from '../globe/Globe'
 import { type RegionKey } from '../lib/data'
 import { stationValue } from '../lib/derive'
-import { setState, useStore, useHour, type Mode, type RegionView } from '../lib/store'
+import { setState, useStore, useHour, type Mode, type RegionView, type Source } from '../lib/store'
 import { fmt } from '../lib/pm'
 import { SCORE_NAME, scoreKeys, testScores, winterScores } from '../lib/scores'
 import { LensNav, Segmented } from '../ui/bits'
@@ -14,6 +14,10 @@ import { Drawer } from '../ui/Drawer'
 import { StationSearch } from '../ui/Search'
 import { Wordmark } from '../ui/Loader'
 
+const SOURCES: { value: Source; label: string; title: string }[] = [
+  { value: 'replay', label: 'Replay', title: 'The held-out test period, September and October 2026' },
+  { value: 'live', label: 'Live', title: 'Today’s forecast from the latest readings, issued every morning' },
+]
 const MODES: { value: Mode; label: string; title: string }[] = [
   { value: 'observed', label: 'Observed', title: 'Measured PM2.5 at the replay time' },
   { value: 'forecast', label: 'Forecast', title: 'Median forecast for a later hour' },
@@ -22,7 +26,7 @@ const MODES: { value: Mode; label: string; title: string }[] = [
 ]
 const REGION_OPTS: { value: RegionView; label: string }[] = [{ value: 'europe', label: 'Europe' }, { value: 'asia', label: 'Asia' }, { value: 'india', label: 'India' }, { value: 'both', label: 'Both' }]
 const MODE_NOTE: Record<Mode, (h: number) => string> = {
-  observed: () => 'Measured values at the replay time. Areas far from any station stay dark.',
+  observed: () => 'Measured values at the time shown. Areas far from any station stay dark.',
   forecast: (h) => `Median (P50) forecast for ${h} h after the replay time, from the latest 6-hourly issue.`,
   error: (h) => `Absolute error of the P50 forecast issued at least ${h} h earlier, against what was then measured.`,
   influence: () => 'Arcs show the graph edges the model weights most for this issue; they brighten toward the receiving station.',
@@ -49,6 +53,7 @@ function ErrorScores({ region, horizon }: { region: RegionView; horizon: number 
 
 export function GlobeView() {
   const ds = useData()
+  const source = useStore((s) => s.source), liveNote = useStore((s) => s.liveNote)
   const mode = useStore((s) => s.mode), region = useStore((s) => s.region), horizon = useStore((s) => s.horizon)
   const lowPower = useStore((s) => s.lowPower), lowAuto = useStore((s) => s.lowPowerAuto)
   const hour = useHour()
@@ -64,6 +69,7 @@ export function GlobeView() {
       </header>
       <div className="g-controls">
         <LensNav />
+        <Segmented label="Data" value={source} options={SOURCES} onChange={(v) => setState({ source: v, liveNote: null })} />
         <Segmented label="Layer" value={mode} options={MODES} onChange={(v) => setState({ mode: v })} />
         <Segmented label="Region" value={region} options={REGION_OPTS} onChange={(v) => setState({ region: v, sel: null })} />
         {(mode === 'forecast' || mode === 'error') && (
@@ -73,6 +79,7 @@ export function GlobeView() {
             <output className="num">{horizon} h</output>
           </label>
         )}
+        {liveNote && <p className="g-note g-live-note" role="status">{liveNote}</p>}
         <p className="g-note">{MODE_NOTE[mode](horizon)}</p>
         {mode === 'error' && <ErrorScores region={region} horizon={horizon} />}
         <StationSearch />

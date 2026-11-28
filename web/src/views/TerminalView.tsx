@@ -65,10 +65,10 @@ const COMMANDS: [string, string][] = [
   ['WATCH', 'Jump to the watchlist'], ['MOVERS', 'Jump to movers'], ['ALERTS', 'Jump to the alerts feed'], ['SCORE', 'Jump to the scoreboard'],
   ['COMPARE', 'Jump to region compare'], ['DETAIL', 'Jump to the detail panel'], ['HORIZON <1-24>', 'Set the forecast horizon in hours, e.g. HORIZON 12'],
   ['REGION <EUROPE|ASIA|INDIA|BOTH>', 'Limit movers, alerts and the mini globe to a region'], ['PIN <city>', 'Add a city to the watchlist'], ['UNPIN <city>', 'Remove a city from the watchlist'],
-  ['PLAY', 'Run the replay clock'], ['PAUSE', 'Stop the replay clock'], ['GLOBE', 'Switch to the globe'], ['METHODS', 'Open the methods page'], ['HELP', 'Show this list'],
+  ['LIVE', 'Show today’s forecast'], ['REPLAY', 'Show the held-out test period'], ['PLAY', 'Run the replay clock'], ['PAUSE', 'Stop the replay clock'], ['GLOBE', 'Switch to the globe'], ['METHODS', 'Open the methods page'], ['HELP', 'Show this list'],
   ['<station or city>', 'Type any station or city name to select it'],
 ]
-const VERBS = ['WATCH', 'MOVERS', 'ALERTS', 'SCORE', 'COMPARE', 'DETAIL', 'HORIZON', 'REGION', 'PIN', 'UNPIN', 'PLAY', 'PAUSE', 'GLOBE', 'METHODS', 'HELP']
+const VERBS = ['WATCH', 'MOVERS', 'ALERTS', 'SCORE', 'COMPARE', 'DETAIL', 'HORIZON', 'REGION', 'PIN', 'UNPIN', 'LIVE', 'REPLAY', 'PLAY', 'PAUSE', 'GLOBE', 'METHODS', 'HELP']
 function lev(a: string, b: string) {
   const m = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
   for (let j = 1; j <= b.length; j++) m[0][j] = j
@@ -141,7 +141,9 @@ function CommandBar({ rows, pins, setPins }: { rows: CityRow[]; pins: string[]; 
       if (!pins.includes(key)) return bad(`${c.name} is not on the watchlist.`)
       setPins((p) => p.filter((x) => x !== key)); return ok(`${c.name} removed from the watchlist.`)
     }
-    if (verb === 'PLAY') { setState({ playing: true }); return ok('Replay running.') }
+    if (verb === 'LIVE') { setState({ source: 'live' }); return ok('Showing today’s forecast. The clock holds at the latest issue.') }
+    if (verb === 'REPLAY') { setState({ source: 'replay' }); return ok('Showing the replay of the test period.') }
+    if (verb === 'PLAY') { setState({ playing: true }); return ok('Clock running.') }
     if (verb === 'PAUSE') { setState({ playing: false }); return ok('Replay paused. Every panel holds at this hour.') }
     if (verb === 'GLOBE') return nav('/')
     if (verb === 'METHODS') return nav('/methods')
@@ -244,7 +246,7 @@ export default function TerminalView() {
         <LensNav />
         <div className="term-clock">
           <button type="button" className="icon-btn" aria-label={playing ? 'Pause replay' : 'Play replay'} onClick={() => setState({ playing: !playing })}>{playing ? <IconPause /> : <IconPlay />}</button>
-          <span className="tl-replay">Replay</span>
+          <span className={`tl-replay${ds.europe.live ? ' is-live' : ''}`}>{ds.europe.live ? 'Live' : 'Replay'}</span>
           <time dateTime={date.toISOString()}>{utc(date)}</time>
         </div>
         <dl className="term-status">

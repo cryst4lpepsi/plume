@@ -3,7 +3,8 @@ import { Route, Routes, useLocation } from 'react-router-dom'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import { loadAll } from './lib/data'
 import { type DataSet, clockRange } from './lib/derive'
-import { getState, setState } from './lib/store'
+import { getState, setState, useStore } from './lib/store'
+import { loadLiveSet } from './lib/live'
 import { GlobeView } from './views/GlobeView'
 import { type Intro, IntroCtx, Loader } from './ui/Loader'
 
@@ -35,15 +36,19 @@ function whenSmooth(cap = 2500, frames = 8): Promise<void> {
 const DataCtx = createContext<DataSet | null>(null)
 export const useData = () => useContext(DataCtx)!
 
-/** Advances the replay clock. One clock for every view, so panels and the globe move together. */
+/** Advances the clock. One clock for every view, so panels and the globe move together. */
 function useClock(ds: DataSet | null) {
+  const wasLive = useRef(false)
   useEffect(() => {
     if (!ds) return
     const { min, max } = clockRange(ds)
-    if (getState().hour < min) {
+    const live = !!ds.europe.live
+    if (live) setState({ hour: max, playing: false })          // live opens at the latest issue, held
+    else if (wasLive.current || getState().hour < min) {
       // start a third of the way in so there is history behind "now"
       setState({ hour: min + Math.round((max - min) * 0.3), playing: !window.matchMedia('(prefers-reduced-motion: reduce)').matches })
     }
+    wasLive.current = live
     let raf = 0, last = performance.now()
     const tick = (t: number) => {
       const dt = Math.min(0.1, (t - last) / 1000); last = t
@@ -122,13 +127,23 @@ export default function App() {
     const t = setTimeout(() => { delete document.documentElement.dataset.enter; setEntered(true) }, 1600)
     return () => clearTimeout(t)
   }, [booting])
-  useClock(ds)
+  // the live window loads when first asked for; until then, and if it fails, the replay stays in view
+  const source = useStore((s) => s.source)
+  const [liveDs, setLiveDs] = useState<DataSet | null>(null)
+  useEffect(() => {
+    if (source !== 'live' || !ds || liveDs) return
+    setState({ liveNote: 'Loading today’s forecast…' })
+    loadLiveSet(ds).then((l) => { setLiveDs(l); setState({ liveNote: null }) },
+      (e) => setState({ source: 'replay', liveNote: `Today’s forecast could not be loaded (${e.message ?? e}).` }))
+  }, [source, ds, liveDs])
+  const view = source === 'live' && liveDs ? liveDs : ds
+  useClock(view)
   return (
     <MotionConfig reducedMotion="user">
       <IntroCtx.Provider value={intro}>
         {ds && (
           <div className={booting ? 'app app-booting' : 'app'} aria-hidden={booting || undefined}>
-            <DataCtx.Provider value={ds}>
+            <DataCtx.Provider value={view}>
               <Pages />
             </DataCtx.Provider>
           </div>

@@ -6,8 +6,11 @@ import type { RegionKey } from './data'
 export type Mode = 'observed' | 'forecast' | 'error' | 'influence'
 export type RegionView = RegionKey | 'both' | 'india'   // india: the Indian stations of the Asian graph
 export interface Sel { region: RegionKey; station: number }
+export type Source = 'replay' | 'live'   // the held-out test period, or today's forecast
 export interface State {
-  hour: number          // replay clock, fractional hours on the data time axis
+  source: Source
+  liveNote: string | null   // loading or failure message for the live data, shown under the switch
+  hour: number          // clock, fractional hours on the time axis of the data in view
   playing: boolean
   speed: number         // replay hours per real second
   mode: Mode
@@ -22,7 +25,7 @@ export interface State {
 // ?qa=<steps> lets headless screenshot runs (software WebGL) cap the atmosphere ray-march; it has no UI.
 export const QA = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('qa') : null
 let state: State = {
-  hour: 0, playing: true, speed: 2, mode: 'observed', region: 'both', horizon: 12, sel: null,
+  source: 'replay', liveNote: null, hour: 0, playing: true, speed: 2, mode: 'observed', region: 'both', horizon: 12, sel: null,
   lowPower: false, lowPowerAuto: false,
   baselines: { persistence: false, seasonal: false, lightgbm: false, cams: true },
 }
