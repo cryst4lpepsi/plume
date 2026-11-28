@@ -1,7 +1,8 @@
 """Score every run on the common evaluation set and write results/*.json.
 
-python -m plume.evaluate   (re-scores saved predictions; `make eval` regenerates predictions first)"""
-import json
+python -m plume.evaluate   (re-scores saved predictions; `make eval` regenerates predictions first)
+python -m plume.evaluate --run 3   (the third run: results/run3.json, see main3)"""
+import argparse, json
 from pathlib import Path
 import numpy as np
 from .config import *
@@ -160,5 +161,69 @@ def main():
         for k, m in main_res[region]["test"].items():
             print(f"  {k:18s}", " ".join(f"{m['mae'][h-1]:6.2f}" for h in REPORT_H), f"| all {m['mae_all']:.3f}" + (f" ±{m['mae_all_sd']:.3f}" if "mae_all_sd" in m else ""))
 
+# ---- third run -------------------------------------------------------------------------------------------
+V3 = {"plume": "r3_sh_s{s}", "plume_second_run_inputs": "r3_ref_s{s}", "plume_with_actual_weather": "r3_sh_s{s}_actualwx"}
+V3W = {"plume": "r3_shw_s{s}", "plume_with_actual_weather": "r3_shw_s{s}_actualwx"}
+
+
+def event_hours(d, t):
+    """[O, N, 24] True where the hour ahead is a fireworks night (FUT channel 10) or a public holiday (9)."""
+    tgt = t[:, None] + np.arange(1, HORIZON + 1)[None, :]
+    f = d["FUT"][tgt].transpose(0, 2, 1, 3)
+    return f[..., 10] > 0, f[..., 9] > 0
+
+
+def masked_table(region, d, split, families, extra_mask):
+    """table() restricted to (origin, station, horizon) triples where extra_mask holds."""
+    t = origins(split); y = np.nan_to_num(targets(d, t)); mask = eval_mask(d, t) & extra_mask
+    n = int(mask.sum())
+    if n == 0:
+        return None
+    flat = lambda p: float(np.abs(np.where(mask, p - y, 0)).sum() / n)
+    out = {"hours": n, "persistence": flat(np.nan_to_num(B.persistence(d, t)))}
+    lg = load_pred(region, split, "lightgbm")
+    if lg is not None:
+        out["lightgbm"] = flat(lg)
+    for name, pat in families.items():
+        ps = [load_pred(region, split, pat.format(s=s)) for s in SEEDS]
+        ps = [p for p in ps if p is not None]
+        if ps:
+            out[name] = float(np.mean([flat(p[..., 1]) for p in ps]))
+    return out
+
+
+def main3():
+    """Scores of the third run: the chosen inputs against the second run's inputs on the same data, against
+    LightGBM with the chosen inputs, with the forecast weather against the weather that happened, in
+    winter, for India, and on fireworks nights and holidays. Writes results/run3.json."""
+    sel = json.loads((RUNS / "inputs.json").read_text())
+    res = {"script": "ml/plume/evaluate.py --run 3", "commit": git_commit(), "units": "ug/m3",
+           "horizons_h": list(range(1, HORIZON + 1)), "report_horizons_h": list(REPORT_H), "selection": sel,
+           "note": "MAE of the P50; mean over 3 seeds; all models on identical (origin, station, horizon) triples. "
+                   "plume and LightGBM see the forecast weather on validation and test; plume_with_actual_weather is "
+                   "the same model given the weather that happened, an upper bound that no live forecast can reach."}
+    for region in REGIONS:
+        d = load(region)
+        groups = station_groups(region)
+        r = {"val": table(region, d, "val", {"plume": V3["plume"]}), "test": table(region, d, "test", V3),
+             "winter": table(region, d, "wtest", V3W)}
+        r["slices"] = {k: {"stations": int(s.sum()), "test": table(region, d, "test", V3, s), "winter": table(region, d, "wtest", V3W, s)}
+                       for k, s in groups.items() if s.any()}
+        if "FUT" in d:
+            ev = {}
+            for split, fam in (("test", V3), ("wtest", V3W)):
+                fire, hol = event_hours(d, origins(split))
+                ev[split] = {"fireworks_nights": masked_table(region, d, split, fam, fire), "holidays": masked_table(region, d, split, fam, hol)}
+            r["events"] = ev
+        res[region] = r
+    RES.mkdir(exist_ok=True)
+    (RES / "run3.json").write_text(json.dumps(res))
+    for region in REGIONS:
+        print(region, "kept:", sel["kept"])
+        for split in ("test", "winter"):
+            for k, m in (res[region][split] or {}).items():
+                print(f"  {split:6s} {k:28s}", " ".join(f"{m['mae'][h-1]:6.2f}" for h in REPORT_H), f"| all {m['mae_all']:.3f}")
+
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(); ap.add_argument("--run", type=int, default=2)
+    main3() if ap.parse_args().run == 3 else main()
