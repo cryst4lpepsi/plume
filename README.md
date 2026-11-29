@@ -20,7 +20,7 @@ A **Methods** page reports how good the model is, region by region, including wh
 **Live** page shows today's forecast and how the daily forecasts have scored since they started.
 
 Globe and Terminal replay a **held-out test period** (September and October 2026), and switch to **Live**
-to show the same model on today's readings, issued every morning. The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
+to show the same model on today's readings, issued every 6 hours. The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
 
 ![Globe](docs/screenshots/globe-observed-1440.png)
 
@@ -167,9 +167,9 @@ graph is run, because a station's forecast depends on its neighbours. Needs PyTo
 
 ### Live forecasts
 
-`.github/workflows/live.yml` runs every morning from 03:17 UTC, with two later tries in case GitHub skips one. It fetches the last 72 hours of readings
+`.github/workflows/live.yml` runs every 6 hours, three hours after each issue time (00, 06, 12, 18 UTC), with a second try in case GitHub skips one. It fetches the last 72 hours of readings
 (OpenAQ and the EEA's up-to-date feed), weather (ECMWF IFS and GFS via Open-Meteo) and fires (NASA FIRMS),
-issues a forecast at 00 UTC with the v2.0 models, and scores the forecasts of the two days before against
+issues a forecast with the v2.0 models, and scores the forecasts issued 24 and 48 hours earlier against
 what was measured. Results go to the [`live` branch](https://github.com/cryst4lpepsi/plume/tree/live). To run
 it by hand, with `OPENAQ_API_KEY` and `FIRMS_MAP_KEY` set:
 

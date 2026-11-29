@@ -176,3 +176,51 @@ def firms_detections(region, key, days=3):
     g = g.groupby(["t", "i", "j"], as_index=False)["frp"].sum()
     return (g["t"].to_numpy().astype("datetime64[h]"), ((g["i"] + 0.5) * CELL).to_numpy(np.float32),
             ((g["j"] + 0.5) * CELL).to_numpy(np.float32), g["frp"].to_numpy(np.float32))
+
+
+# ---- CAMS forecasts, for scoring alongside Plume -----------------------------------------------------
+
+CAMS_RUN = "https://openmeteo.s3.amazonaws.com/data_run/{model}/{t:%Y/%m/%d/%H}00Z/pm2_5.om"
+CAMS_EVERY = {"cams_europe": 24, "cams_global": 12}      # hours between runs
+
+
+def published(url):
+    """When a file on the bucket was last written (UTC, datetime64[s]), or None if it is not there."""
+    req = urllib.request.Request(url, method="HEAD", headers=UA)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            from email.utils import parsedate_to_datetime
+            return np.datetime64(parsedate_to_datetime(r.headers["Last-Modified"]).replace(tzinfo=None), "s")
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 404):
+            return None
+        raise
+
+
+def cams_forecast(model, lat, lon, issue, cutoff, hours=24, back_days=4):
+    """CAMS PM2.5 [N, hours] for the hours after `issue`, from the newest run that started at or before the
+    issue and was published by `cutoff` (when Plume's own forecast is made), so CAMS is scored on a forecast it
+    really had. Returns (values, run start) or (None, None) if no run qualifies."""
+    import tempfile
+    import pandas as pd
+    import omfiles
+    from plume_data.om_fetch import cells_for
+    step = CAMS_EVERY[model]
+    init = issue - np.timedelta64(int(issue.astype(int)) % step, "h")
+    for _ in range(back_days * 24 // step):
+        url = CAMS_RUN.format(model=model, t=pd.Timestamp(str(init)))
+        when = published(url)
+        if when is not None and when <= np.datetime64(cutoff, "s"):
+            with tempfile.TemporaryDirectory() as tmp:
+                f = Path(tmp) / "run.om"
+                f.write_bytes(http(url, timeout=300))
+                r = omfiles.OmFileReader(str(f))
+                cells, inv = cells_for(model, np.stack([np.asarray(lat), np.asarray(lon)], 1))
+                lead = int((issue - init).astype(int))
+                if lead + hours >= r.shape[2]:
+                    return None, None
+                v = np.stack([np.asarray(r[int(i), int(j), lead + 1:lead + 1 + hours], np.float32) for i, j in cells])
+                r.close()
+            return v[inv], str(init)
+        init -= np.timedelta64(step, "h")
+    return None, None

@@ -7,6 +7,7 @@ import { stationValue } from '../lib/derive'
 import { setState, useStore, useHour, type Mode, type RegionView, type Source } from '../lib/store'
 import { fmt } from '../lib/pm'
 import { SCORE_NAME, scoreKeys, testScores, winterScores } from '../lib/scores'
+import { pooledAt, useLive } from '../lib/live'
 import { LensNav, Segmented } from '../ui/bits'
 import { Timeline } from '../ui/Timeline'
 import { Legend } from '../ui/Legend'
@@ -51,6 +52,23 @@ function ErrorScores({ region, horizon }: { region: RegionView; horizon: number 
   )
 }
 
+/** In live mode the error layer is the live forecasts' own record, not the test period's. */
+function LiveErrorScores({ region, horizon }: { region: RegionView; horizon: number }) {
+  const { live } = useLive()
+  if (!live) return null
+  const keys = region === 'both' ? (['europe', 'asia'] as const) : [region]
+  const rows = keys.map((k) => ({ k, ...pooledAt(live.scores, k, horizon - 1) })).filter((r) => r.hours > 0)
+  if (!rows.length) return <p className="g-note g-scores">Live scores appear once a forecast’s 24 hours have been measured.</p>
+  return (
+    <p className="g-note g-scores">
+      Live forecasts so far, mean error at {horizon} h:{' '}
+      {rows.map((r, i) => (
+        <span key={r.k}>{i > 0 && '; '}{SCORE_NAME[r.k]} <strong className="num">{r.plume.toFixed(2)}</strong> µg/m³ (persistence {r.persistence.toFixed(2)}{Number.isFinite(r.cams) ? `; CAMS ${r.cams.toFixed(2)} against ${r.plumeWithCams.toFixed(2)} on the same forecasts` : ''})</span>
+      ))}, over {Math.max(...rows.map((r) => r.issues))} scored forecasts.
+    </p>
+  )
+}
+
 export function GlobeView() {
   const ds = useData()
   const source = useStore((s) => s.source), liveNote = useStore((s) => s.liveNote)
@@ -81,7 +99,7 @@ export function GlobeView() {
         )}
         {liveNote && <p className="g-note g-live-note" role="status">{liveNote}</p>}
         <p className="g-note">{MODE_NOTE[mode](horizon)}</p>
-        {mode === 'error' && <ErrorScores region={region} horizon={horizon} />}
+        {mode === 'error' && (ds.europe.live ? <LiveErrorScores region={region} horizon={horizon} /> : <ErrorScores region={region} horizon={horizon} />)}
         <StationSearch />
       </div>
       <Legend />

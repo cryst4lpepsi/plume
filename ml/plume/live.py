@@ -1,19 +1,22 @@
-"""Daily live forecast from the released models, and the scoring of earlier live forecasts.
+"""Live forecasts from the released models every 6 hours, and the scoring of earlier live forecasts.
 
-python -m plume.live --bundles data/bundle --out live [--issue 2026-11-28T00]
+python -m plume.live --bundles data/bundle --out live [--issue 2026-11-28T06]
 
-Each run issues a forecast at 00 UTC (by default today's) from the last 48 h of PM2.5, weather and fires,
-and scores the forecasts issued one and two days earlier against what has since been measured. The score
-of the forecast two days back is final; the one from yesterday is provisional, because some feeds deliver
-late. Persistence (the last reading before the issue, held for 24 h) is scored on the same hours.
+Each run issues a forecast at 00, 06, 12 or 18 UTC (by default the latest such hour at least three hours
+ago, so late readings have arrived) from the last 48 h of PM2.5, weather and fires, and scores the forecasts
+issued 24 and 48 hours earlier against what has since been measured. The score of the forecast 48 hours back
+is final; the one from 24 hours back is provisional, because some feeds deliver late. Persistence (the last
+reading before the issue, held for 24 h) is scored on the same hours, and so is
+CAMS: the newest CAMS run (Europe 0.1 degree, global 0.4 degree) that started before the issue and was
+published by the time Plume's forecast is made, so CAMS is scored on a forecast it really had.
 
 Writes into --out:
-  forecasts/{date}.json   the issued forecast, kept 30 days (what the scores are computed from)
+  forecasts/{issue}.json  the issued forecasts of the last three days (what the scores and the globe read)
   scores.json             one entry per scored issue: MAE of the P50 by horizon, persistence MAE, P10-P90 coverage
   latest.json             what the app shows: the newest forecast, recent readings and the recent scores
   globe/{region}/*        the live window in the replay's binary format (obs, wind, fc, att), so the Globe and
-                          the Terminal can show it: 72 h measured and 24 h ahead, with the issues of today and
-                          the two days before
+                          the Terminal can show it: 72 h measured and 24 h ahead, with every issue of the last
+                          48 hours
 Needs OPENAQ_API_KEY and FIRMS_MAP_KEY. ml/plume/live_stations.json says where each station's readings come from."""
 import argparse, json, os, time
 from datetime import datetime, timezone
@@ -31,8 +34,23 @@ from plume_data.prepare import clean, interp_short
 from plume_data.firms import fire_load, RADII_KM, WINDOW as FIRE_WINDOW
 
 REGIONS = ("europe", "asia")
+CAMS_MODEL = {"europe": "cams_europe", "asia": "cams_global"}
 BACK = 72                 # hours of readings fetched before the issue: 48 h of model input, and the two days being scored
-KEEP_DAYS, SCORE_DAYS = 30, 2
+KEEP_DAYS, SCORE_DAYS = 3, 2
+STEP, LAG = 6, 3          # an issue every 6 hours, made 3 hours after its issue time
+
+
+def latest_issue(now=None):
+    """The newest issue hour (00, 06, 12, 18 UTC) at least LAG hours before now."""
+    now = np.datetime64(now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H"), "h") - np.timedelta64(LAG, "h")
+    return now - np.timedelta64(int(now.astype(int)) % STEP, "h")
+
+
+def forecast_file(out, issue):
+    """forecasts/{issue}.json; issues from before the 6-hourly change were named by date only."""
+    f = out / "forecasts" / f"{issue}.json"
+    old = out / "forecasts" / f"{str(issue.astype('datetime64[D]'))}.json"
+    return f if f.exists() or int(issue.astype(int)) % 24 or not old.exists() else old
 STATIONS = Path(__file__).with_name("live_stations.json")
 
 
@@ -112,15 +130,21 @@ def forecast(meta, weights, static, d, t):
     return from_z(q[0].numpy()), att
 
 
-def score(p, anchor, y, observed):
-    """MAE of the P50 by horizon for the model and for persistence, P10-P90 coverage and counts.
-    p [N,24,3]; anchor [N] persistence value (NaN without a reading in the 48 h before issue); y, observed [N,24]."""
+def score(p, anchor, y, observed, cams=None):
+    """MAE of the P50 by horizon for the model, persistence and (if given) CAMS, P10-P90 coverage and counts.
+    p [N,24,3]; anchor [N] persistence value (NaN without a reading in the 48 h before issue); y, observed,
+    cams [N,24]. All are scored on the same hours."""
     m = observed & np.isfinite(anchor)[:, None]
+    if cams is not None:
+        m &= np.isfinite(cams)
     n = m.sum(0)
     mae = lambda e: [round(float(e[:, k][m[:, k]].mean()), 3) if n[k] else None for k in range(HORIZON)]
     inside = (y >= p[..., 0]) & (y <= p[..., 2])
-    return dict(n=n.tolist(), mae=mae(np.abs(p[..., 1] - y)), persistence=mae(np.abs(anchor[:, None] - y)),
-                coverage=round(float(inside[m].mean()), 3) if m.any() else None)
+    out = dict(n=n.tolist(), mae=mae(np.abs(p[..., 1] - y)), persistence=mae(np.abs(anchor[:, None] - y)),
+               coverage=round(float(inside[m].mean()), 3) if m.any() else None)
+    if cams is not None:
+        out["cams"] = mae(np.abs(cams - y))
+    return out
 
 
 def r1(a):
@@ -130,9 +154,10 @@ def r1(a):
 
 
 def write_globe(out, issue, t0, latest):
-    """The live window as the replay's binary files: hours t0 .. issue + 24, issues 48 h and 24 h before this
-    one and this one. An earlier issue missing from forecasts/ is written as NaN. Returns the timing the app needs."""
-    hours, origins = BACK + 1 + HORIZON, [issue - np.timedelta64(24 * k, "h") for k in (2, 1, 0)]
+    """The live window as the replay's binary files: hours t0 .. issue + 24, with every issue of the last 48 hours.
+    An earlier issue missing from forecasts/ is written as NaN. Returns the timing the app needs."""
+    hours = BACK + 1 + HORIZON
+    origins = [issue - np.timedelta64(STEP * k, "h") for k in range(48 // STEP, -1, -1)]
     have = []
     for region in REGIONS:
         pm, wind, q, att = latest[region]["_globe"]
@@ -142,7 +167,7 @@ def write_globe(out, issue, t0, latest):
         A = np.zeros((len(origins), len(att)), np.uint8); A[-1] = att
         have = []
         for k, o in enumerate(origins[:-1]):
-            f = out / "forecasts" / f"{str(o.astype('datetime64[D]'))}.json"
+            f = forecast_file(out, o)
             R = json.loads(f.read_text())["regions"][region] if f.exists() else None
             have.append(R is not None and R["ids"] == ids)
             if have[-1]:
@@ -154,16 +179,16 @@ def write_globe(out, issue, t0, latest):
         g = out / "globe" / region; g.mkdir(parents=True, exist_ok=True)
         for name, arr in {"obs.f16": obs.astype(np.float16), "wind.i8": w, "fc.f16": fc.astype(np.float16), "att.u8": A}.items():
             (g / name).write_bytes(np.ascontiguousarray(arr).tobytes())
-    return dict(t0=f"{t0}:00:00", hours=hours, originStart=24, originStep=24, origins=len(origins), issued=have)
+    return dict(t0=f"{t0}:00:00", hours=hours, originStart=BACK - 48, originStep=STEP, origins=len(origins), issued=have)
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--bundles", default="data/bundle"); ap.add_argument("--out", default="live")
-    ap.add_argument("--issue", help="issue hour, UTC (default: 00 UTC today)")
+    ap.add_argument("--issue", help="issue hour, UTC (default: the latest 6-hourly issue at least 3 hours ago)")
     a = ap.parse_args(argv)
     t_run = time.time()
-    issue = np.datetime64(a.issue, "h") if a.issue else np.datetime64(datetime.now(timezone.utc).strftime("%Y-%m-%dT00"), "h")
+    issue = np.datetime64(a.issue, "h") if a.issue else latest_issue()
     t0 = issue - np.timedelta64(BACK, "h")
     hours = BACK + 1                                       # rows t0 .. issue
     out = Path(a.out); (out / "forecasts").mkdir(parents=True, exist_ok=True)
@@ -191,6 +216,13 @@ def main(argv=None):
         print(f"{region}: weather, fires and forecast {time.time() - t_run:.0f}s", flush=True)
         anchor = from_z(D["anchor"][-1])
         issued[region] = dict(ids=[s["id"] for s in st], p=r1(q), persistence=r1(anchor), att=att.tolist())
+        try:
+            cams, run = src.cams_forecast(CAMS_MODEL[region], static["lat"], static["lon"], issue, issue + np.timedelta64(LAG, "h"))
+        except Exception as e:      # scoring CAMS is a comparison, not part of the forecast: carry on without it
+            print(f"CAMS forecast for {region} not available this run: {e}", flush=True)
+            cams, run = None, None
+        if cams is not None:
+            issued[region].update(cams=r1(cams), cams_run=f"{run}:00Z")
         seen48 = ~np.isnan(raw[-L_IN:]).all(0)
         cover[region] = dict(stations=len(st), with_reading_48h=int(seen48.sum()),
                              by_source={s: [int(seen48[[o == s for o in origin]].sum()), origin.count(s)] for s in ("eea", "openaq")})
@@ -199,14 +231,14 @@ def main(argv=None):
                               recent=r1(D["pm"][-L_IN:].T), observed_last=r1(anchor))
         latest[region]["_obs"] = (D["pm"], D["observed"], [s["iso"] for s in st])
         latest[region]["_globe"] = (D["pm"], np.concatenate([D["wind"][..., 0:2], ahead]), q, att)
-    f = out / "forecasts" / f"{day(issue)}.json"
+    f = out / "forecasts" / f"{issue}.json"
     f.write_text(json.dumps(dict(issue=f"{issue}:00Z", regions=issued), separators=(",", ":")))
 
-    # scoring: the forecasts issued one and two days ago, against the readings fetched in this run
+    # scoring: the forecasts issued 24 and 48 hours ago, against the readings fetched in this run
     scores_f = out / "scores.json"
     scores = json.loads(scores_f.read_text()) if scores_f.exists() else {}
     for k in range(1, SCORE_DAYS + 1):
-        prev = out / "forecasts" / f"{day(issue - np.timedelta64(24 * k, 'h'))}.json"
+        prev = forecast_file(out, issue - np.timedelta64(24 * k, "h"))
         if not prev.exists():
             continue
         P = json.loads(prev.read_text())
@@ -220,26 +252,27 @@ def main(argv=None):
             ok = cols >= 0
             p = np.array(R["p"], np.float64)[ok]
             an = np.array([np.nan if x is None else x for x in R["persistence"]], np.float64)[ok]
+            cm = np.array([[np.nan if x is None else x for x in r] for r in R["cams"]], np.float64)[ok] if "cams" in R else None
             y = pm[row + 1:row + 1 + HORIZON][:, cols[ok]].T
             o = observed[row + 1:row + 1 + HORIZON][:, cols[ok]].T
-            entry["regions"][region] = score(p, an, y, o)
+            entry["regions"][region] = score(p, an, y, o, cm)
             if region == "asia":
                 india = np.array([c == "IN" for c in iso])[cols[ok]]
-                entry["regions"]["india"] = score(p[india], an[india], y[india], o[india])
+                entry["regions"]["india"] = score(p[india], an[india], y[india], o[india], None if cm is None else cm[india])
         scores[P["issue"]] = entry
-    scores = dict(sorted(scores.items())[-120:])
+    scores = dict(sorted(scores.items())[-480:])        # 120 days of 6-hourly issues
     scores_f.write_text(json.dumps(scores, separators=(",", ":")))
 
     globe = write_globe(out, issue, t0, latest)
     for region in REGIONS:
         latest[region].pop("_obs"); latest[region].pop("_globe")
-    recent = {k: v for k, v in list(scores.items())[-30:]}
+    recent = {k: v for k, v in list(scores.items())[-120:]}   # the last 30 days
     (out / "latest.json").write_text(json.dumps(dict(
         issue=f"{issue}:00Z", generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), coverage=cover,
         weather="ECMWF IFS (wind, temperature, dew point, precipitation) and GFS (boundary-layer height) via Open-Meteo",
         regions=latest, scores=recent, globe=globe), separators=(",", ":")))
     for old in (out / "forecasts").glob("*.json"):
-        if old.stem < day(issue - np.timedelta64(24 * KEEP_DAYS, "h")):
+        if old.stem < str(issue - np.timedelta64(24 * KEEP_DAYS, "h")):
             old.unlink()
     print(f"issued {issue} UTC in {time.time() - t_run:.0f}s;", json.dumps(cover))
 

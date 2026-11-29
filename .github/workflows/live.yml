@@ -1,18 +1,19 @@
 name: Live forecast
 
-# Every day: issue a forecast at 00 UTC from the released models and score the two before it.
-# Results go to the `live` branch (forecasts/, scores.json, latest.json), which the app reads.
-# GitHub can delay or drop scheduled runs when it is busy, so there are three tries a morning, off the top of
-# the hour; a try finds today's forecast already published and stops.
+# Every 6 hours: issue a forecast at 00, 06, 12 or 18 UTC from the released models, three hours after the issue
+# time so late readings have arrived, and score the issues 24 and 48 hours before it. Results go to the `live`
+# branch (forecasts/, scores.json, latest.json, globe/), which the app reads. That branch holds one commit,
+# replaced each run: its files are rewritten every 6 hours and scores.json keeps the record.
+# GitHub can delay or drop scheduled runs when it is busy, so each issue gets a second try 90 minutes later,
+# off the top of the hour; a try that finds its issue already published stops.
 on:
   schedule:
-    - cron: "17 3 * * *"
-    - cron: "47 5 * * *"
-    - cron: "23 8 * * *"
+    - cron: "17 3,9,15,21 * * *"
+    - cron: "47 4,10,16,22 * * *"
   workflow_dispatch:
     inputs:
       issue:
-        description: "Issue hour, UTC, e.g. 2026-11-28T00 (default: 00 UTC today)"
+        description: "Issue hour, UTC, e.g. 2026-11-28T06 (default: the latest 6-hourly issue at least 3 hours ago)"
         required: false
 
 permissions:
@@ -42,9 +43,9 @@ jobs:
         id: done
         if: github.event_name == 'schedule'
         run: |
-          today="$(date -u +%Y-%m-%d)T00:00Z"
+          want="$(python3 -c 'import datetime as d; n=d.datetime.now(d.timezone.utc)-d.timedelta(hours=3); print(n.strftime("%Y-%m-%dT") + "%02d:00Z" % (n.hour - n.hour % 6))')"
           have="$(python3 -c 'import json; print(json.load(open("live/latest.json"))["issue"])' 2>/dev/null || true)"
-          if [ "$have" = "$today" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "already published: $have"; fi
+          if [ "$have" = "$want" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "already published: $have"; fi
       - uses: actions/setup-python@v5
         if: steps.done.outputs.skip != 'true'
         with:
@@ -53,7 +54,7 @@ jobs:
         if: steps.done.outputs.skip != 'true'
         run: |
           pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
-          pip install numpy==2.5.4 pandas==3.1.1 pyarrow==26.0.1 scipy==1.18.1 shapely==2.2.0 pyshp==3.1.8 aiohttp==3.14.5
+          pip install numpy==2.5.4 pandas==3.1.1 pyarrow==26.0.1 scipy==1.18.1 shapely==2.2.0 pyshp==3.1.8 aiohttp==3.14.5 omfiles==1.2.0
       - name: Download the released models
         if: steps.done.outputs.skip != 'true'
         run: gh release download v2.0 --pattern "plume-*.npz" --dir data/bundle
@@ -71,6 +72,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -q --orphan fresh
           git add -A
           git commit -qm "Live forecast $(python -c 'import json; print(json.load(open("latest.json"))["issue"])')"
-          git push origin HEAD:live
+          git push -f origin HEAD:live

@@ -54,3 +54,31 @@ def test_inputs_anchor_and_age():
     assert D["X"].shape == (hours, n, 14) and not np.isnan(D["X"]).any()
     assert np.isfinite(D["anchor"][-1, 0]) and D["age"][-1, 0] == 0
     assert np.isnan(D["anchor"][-1, 1]) and D["age"][-1, 1] == L_IN    # too old to count
+
+
+def test_issue_is_the_latest_six_hourly_hour_three_hours_back():
+    from plume.live import latest_issue
+    assert str(latest_issue("2026-11-29T02")) == "2026-11-28T18"
+    assert str(latest_issue("2026-11-29T03")) == "2026-11-29T00"
+    assert str(latest_issue("2026-11-29T09")) == "2026-11-29T06"
+
+
+def test_forecast_files_from_before_the_six_hourly_change_are_found(tmp_path):
+    from plume.live import forecast_file
+    (tmp_path / "forecasts").mkdir()
+    (tmp_path / "forecasts" / "2026-11-28.json").write_text("{}")
+    (tmp_path / "forecasts" / "2026-11-29T06.json").write_text("{}")
+    h = lambda s: np.datetime64(s, "h")
+    assert forecast_file(tmp_path, h("2026-11-28T00")).name == "2026-11-28.json"
+    assert forecast_file(tmp_path, h("2026-11-29T06")).name == "2026-11-29T06.json"
+    assert not forecast_file(tmp_path, h("2026-11-28T06")).exists()
+
+
+def test_cams_is_scored_on_the_same_hours():
+    p = np.zeros((2, 24, 3)); p[..., 0], p[..., 1], p[..., 2] = 5, 10, 15
+    y = np.full((2, 24), 12.0)
+    cams = np.full((2, 24), 20.0); cams[1, 0] = np.nan                 # a gap in CAMS drops that hour for every model
+    s = score(p, np.array([8.0, 8.0]), y, np.ones((2, 24), bool), cams)
+    assert s["n"][0] == 1 and s["n"][1] == 2
+    assert s["mae"][1] == 2.0 and s["persistence"][1] == 4.0 and s["cams"][1] == 8.0
+    assert "cams" not in score(p, np.array([8.0, 8.0]), y, np.ones((2, 24), bool))

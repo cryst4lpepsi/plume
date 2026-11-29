@@ -17,6 +17,7 @@ type View = 'europe' | 'asia' | 'india'
 const VIEWS: { value: View; label: string }[] = [{ value: 'europe', label: 'Europe' }, { value: 'asia', label: 'Asia' }, { value: 'india', label: 'India' }]
 const NAME: Record<View, string> = { europe: 'Europe', asia: 'Asia', india: 'India' }
 const SHOW = 15
+const SHOW_ROWS = 28                    // a week of 6-hourly issues
 const n0 = (v: number) => v.toLocaleString('en-GB')
 const DAY = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
 const LONG = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
@@ -66,42 +67,49 @@ function Trace({ c }: { c: CityLive }) {
 
 function Scores({ scores, view }: { scores: [string, ScoreEntry][]; view: View }) {
   const rows = scores.map(([issue, e]) => ({ issue, e, s: e.regions[view] })).filter((r) => r.s && r.s.n.some((n) => n > 0)).reverse()
-  if (!rows.length) return <p className="live-empty">No scores yet. A forecast is first scored the morning after it is issued, once the day it covers has been measured.</p>
+  if (!rows.length) return <p className="live-empty">No scores yet. A forecast is first scored 24 hours after it is issued, once the day it covers has been measured.</p>
   const fin = rows.filter((r) => r.e.final)
-  const pool = (k: 'mae' | 'persistence') => Array.from({ length: 24 }, (_, h) => {
+  type K = 'mae' | 'persistence' | 'cams'
+  const pool = (k: K) => Array.from({ length: 24 }, (_, h) => {
     let s = 0, n = 0
-    for (const r of fin) { const v = r.s![k][h]; if (v != null && r.s!.n[h]) { s += v * r.s!.n[h]; n += r.s!.n[h] } }
+    for (const r of fin) { const v = r.s![k]?.[h]; if (v != null && r.s!.n[h]) { s += v * r.s!.n[h]; n += r.s!.n[h] } }
     return n ? s / n : NaN
   })
-  const pm = pool('mae'), pp = pool('persistence')
-  const all = (k: 'mae' | 'persistence') => { let s = 0, n = 0; for (const r of fin) { const v = meanOver(r.s![k], r.s!.n); const m = r.s!.n.reduce((a, b) => a + b, 0); if (Number.isFinite(v)) { s += v * m; n += m } } return n ? s / n : NaN }
+  const pm = pool('mae'), pp = pool('persistence'), pc = pool('cams')
+  const all = (k: K, among = fin) => { let s = 0, n = 0; for (const r of among) { const v = r.s![k] ? meanOver(r.s![k]!, r.s!.n) : NaN; const m = r.s!.n.reduce((a, b) => a + b, 0); if (Number.isFinite(v)) { s += v * m; n += m } } return n ? s / n : NaN }
   const a = all('mae'), b = all('persistence')
+  const withCams = fin.filter((r) => r.s!.cams)            // CAMS is scored from 29 November 2026
+  const c = all('cams', withCams), ac = all('mae', withCams)
+  const pct = (x: number, y: number) => (x < y ? `${((1 - x / y) * 100).toFixed(0)}% lower` : `${((x / y - 1) * 100).toFixed(0)}% higher`)
   return (
     <>
       {fin.length > 0 && (
-        <p>Over {fin.length} scored day{fin.length > 1 ? 's' : ''}, the live forecasts for {NAME[view]} missed by <strong>{a.toFixed(2)} µg/m³</strong> on average across the 24 hours, against {b.toFixed(2)} for persistence ({a < b ? `${((1 - a / b) * 100).toFixed(0)}% lower` : `${((a / b - 1) * 100).toFixed(0)}% higher`}).
-          {fin.length < 14 && ' That is too few days to read much into yet.'}</p>
+        <p>Over {fin.length} scored forecast{fin.length > 1 ? 's' : ''}, the live forecasts for {NAME[view]} missed by <strong>{a.toFixed(2)} µg/m³</strong> on average across the 24 hours, against {b.toFixed(2)} for persistence ({pct(a, b)}).
+          {withCams.length > 0 && <> On the {withCams.length} with a CAMS forecast to compare, Plume missed by {ac.toFixed(2)} and CAMS by {c.toFixed(2)} ({pct(ac, c)} for Plume).</>}
+          {fin.length < 56 && ' That is too few to read much into yet.'}</p>
       )}
       {fin.length >= 3 && (
         <figure className="wide">
           <HorizonChart label={`${NAME[view]}: live forecast error by horizon, all final scores`} yLabel="MAE, µg/m³" height={220}
-            series={[{ name: 'Plume', values: pm, cls: 's-plume' }, { name: 'Persistence', values: pp, cls: 's-persistence', dash: '2 3' }]} />
+            series={[{ name: 'Plume', values: pm, cls: 's-plume' }, { name: 'Persistence', values: pp, cls: 's-persistence', dash: '2 3' },
+                     ...(pc.some(Number.isFinite) ? [{ name: 'CAMS', values: pc, cls: 's-cams', dash: '6 3' }] : [])]} />
           <figcaption>Mean absolute error of the median forecast by hours ahead, pooled over every final score.</figcaption>
         </figure>
       )}
       <div className="table-wrap">
         <table className="mt">
-          <caption><span>{NAME[view]}: each issued forecast against what was then measured. Mean absolute error over the 24 hours, µg/m³. A score is provisional for a day while late readings arrive.</span></caption>
-          <thead><tr><th scope="col">Issued</th><th scope="col">Hours scored</th><th scope="col">Plume</th><th scope="col">Persistence</th><th scope="col">Skill</th><th scope="col">Inside P10–P90</th></tr></thead>
+          <caption><span>{NAME[view]}: each issued forecast against what was then measured. Mean absolute error over the 24 hours, µg/m³; CAMS is the newest CAMS run published by the time Plume’s forecast was made, scored from 29 November 2026. A score is provisional for a day while late readings arrive. The last week of issues is listed; the summary and the chart use every final score.</span></caption>
+          <thead><tr><th scope="col">Issued</th><th scope="col">Hours scored</th><th scope="col">Plume</th><th scope="col">Persistence</th><th scope="col">CAMS</th><th scope="col">Skill</th><th scope="col">Inside P10–P90</th></tr></thead>
           <tbody>
-            {rows.map(({ issue, e, s }) => {
-              const m = meanOver(s!.mae, s!.n), p = meanOver(s!.persistence, s!.n)
+            {rows.slice(0, SHOW_ROWS).map(({ issue, e, s }) => {
+              const m = meanOver(s!.mae, s!.n), p = meanOver(s!.persistence, s!.n), cm = s!.cams ? meanOver(s!.cams, s!.n) : NaN
               return (
                 <tr key={issue} className={e.final ? '' : 'prov'}>
-                  <th scope="row">{DAY.format(new Date(issue))}{!e.final && <small> provisional</small>}</th>
+                  <th scope="row">{DAY.format(new Date(issue))} {HOUR(new Date(issue))}{!e.final && <small> provisional</small>}</th>
                   <td>{n0(s!.n.reduce((x, y) => x + y, 0))}</td>
-                  <td className={m < p ? 'best' : ''}>{m.toFixed(2)}</td>
+                  <td className={m < p && !(cm <= m) ? 'best' : ''}>{m.toFixed(2)}</td>
                   <td>{p.toFixed(2)}</td>
+                  <td className={cm < m ? 'best' : ''}>{Number.isFinite(cm) ? cm.toFixed(2) : '–'}</td>
                   <td>{`${m <= p ? '+' : '−'}${Math.abs((1 - m / p) * 100).toFixed(0)}%`}</td>
                   <td>{s!.coverage == null ? '–' : `${(s!.coverage * 100).toFixed(0)}%`}</td>
                 </tr>
@@ -130,9 +138,9 @@ export default function LiveView() {
         <header className="m-head">
           <h1>Today’s forecast</h1>
           {issue ? (
-            <p className="standfirst">PM2.5 for the 24 hours from {LONG.format(issue)}, 00:00 UTC, forecast from the latest readings by the released models. A new one appears every morning.</p>
+            <p className="standfirst">PM2.5 for the 24 hours from {LONG.format(issue)}, {HOUR(issue)} UTC, forecast from the latest readings by the released models. A new one appears every 6 hours.</p>
           ) : (
-            <p className="standfirst">PM2.5 for the next 24 hours, forecast every morning from the latest readings by the released models.</p>
+            <p className="standfirst">PM2.5 for the next 24 hours, forecast every 6 hours from the latest readings by the released models.</p>
           )}
           {live && cov && (
             <p className="m-meta">Readings from {n0(live.coverage.europe.with_reading_48h + live.coverage.asia.with_reading_48h)} of {n0(live.coverage.europe.stations + live.coverage.asia.stations)} stations in the 48 hours before issue; a station without one is forecast from its neighbours. Weather from {live.weather}, not the ERA5 reanalysis the models were trained on, which arrives five days late; on 14 test days that swap raised the error by under 0.5%. Generated {live.generated.replace('T', ' ').replace('Z', ' UTC')}. <a href={LIVE_URL}>The data</a>.</p>
@@ -170,7 +178,7 @@ export default function LiveView() {
             </section>
             <section>
               <h2>How the live forecasts have done</h2>
-              <p>Each morning the forecasts issued one and two days earlier are compared with what was measured, on the hours that were really measured at stations with a reading before the issue. Persistence, the last reading held for 24 hours, is scored on the same hours. These are the same rules as the test period on the Methods page.</p>
+              <p>Each run compares the forecasts issued 24 and 48 hours earlier with what was measured, on the hours that were really measured at stations with a reading before the issue. Persistence, the last reading held for 24 hours, is scored on the same hours. These are the same rules as the test period on the Methods page.</p>
               <Scores scores={Object.entries(live.scores)} view={view} />
             </section>
           </>

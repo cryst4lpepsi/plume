@@ -13,7 +13,7 @@ export interface LiveRegion {
   recent: Num[][]                            // [station][48] readings before the issue, cleaned as in training
   observed_last: Num[]                       // last reading in the 48 h before issue (what persistence holds)
 }
-export interface Score { n: number[]; mae: Num[]; persistence: Num[]; coverage: Num }
+export interface Score { n: number[]; mae: Num[]; persistence: Num[]; cams?: Num[]; coverage: Num }   // cams: from 29 Nov 2026
 export interface ScoreEntry { final: boolean; scored: string; regions: Partial<Record<'europe' | 'asia' | 'india', Score>> }
 export interface Live {
   issue: string; generated: string; weather: string
@@ -67,4 +67,19 @@ export function loadLiveSet(replay: DataSet): Promise<DataSet> {
     return out
   })().catch((e) => { liveSet = null; throw e })
   return liveSet
+}
+
+/** Final live scores pooled at hour-ahead index h (0-23) for a region, weighted by scored hours. */
+export function pooledAt(scores: Record<string, ScoreEntry>, key: 'europe' | 'asia' | 'india', h: number) {
+  let m = 0, p = 0, n = 0, issues = 0, cm = 0, cp = 0, cn = 0
+  for (const e of Object.values(scores)) {
+    const s = e.final ? e.regions[key] : undefined
+    const k = s?.n[h] ?? 0
+    if (!s || !k || s.mae[h] == null || s.persistence[h] == null) continue
+    m += s.mae[h]! * k; p += s.persistence[h]! * k; n += k; issues++
+    if (s.cams?.[h] != null) { cm += s.cams[h]! * k; cp += s.mae[h]! * k; cn += k }
+  }
+  // CAMS is compared on the forecasts that had a CAMS run, with Plume on exactly those
+  return { plume: n ? m / n : NaN, persistence: n ? p / n : NaN, hours: n, issues,
+           cams: cn ? cm / cn : NaN, plumeWithCams: cn ? cp / cn : NaN }
 }
