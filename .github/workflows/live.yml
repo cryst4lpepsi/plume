@@ -2,9 +2,13 @@ name: Live forecast
 
 # Every day: issue a forecast at 00 UTC from the released models and score the two before it.
 # Results go to the `live` branch (forecasts/, scores.json, latest.json), which the app reads.
+# GitHub can delay or drop scheduled runs when it is busy, so there are three tries a morning, off the top of
+# the hour; a try finds today's forecast already published and stops.
 on:
   schedule:
-    - cron: "30 3 * * *"
+    - cron: "17 3 * * *"
+    - cron: "47 5 * * *"
+    - cron: "23 8 * * *"
   workflow_dispatch:
     inputs:
       issue:
@@ -34,22 +38,35 @@ jobs:
             git -C live checkout --orphan live-new
             git -C live rm -rfq .
           fi
+      - name: Skip if today's forecast is already published
+        id: done
+        if: github.event_name == 'schedule'
+        run: |
+          today="$(date -u +%Y-%m-%d)T00:00Z"
+          have="$(python3 -c 'import json; print(json.load(open("live/latest.json"))["issue"])' 2>/dev/null || true)"
+          if [ "$have" = "$today" ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; echo "already published: $have"; fi
       - uses: actions/setup-python@v5
+        if: steps.done.outputs.skip != 'true'
         with:
           python-version: "3.13"
-      - run: |
+      - name: Install packages
+        if: steps.done.outputs.skip != 'true'
+        run: |
           pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
           pip install numpy==2.5.4 pandas==3.1.1 pyarrow==26.0.1 scipy==1.18.1 shapely==2.2.0 pyshp==3.1.8 aiohttp==3.14.5
       - name: Download the released models
+        if: steps.done.outputs.skip != 'true'
         run: gh release download v2.0 --pattern "plume-*.npz" --dir data/bundle
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Forecast and score
+        if: steps.done.outputs.skip != 'true'
         run: PYTHONPATH=ml python -m plume.live --bundles data/bundle --out live ${{ inputs.issue && format('--issue {0}', inputs.issue) || '' }}
         env:
           OPENAQ_API_KEY: ${{ secrets.OPENAQ_API_KEY }}
           FIRMS_MAP_KEY: ${{ secrets.FIRMS_MAP_KEY }}
       - name: Publish to the live branch
+        if: steps.done.outputs.skip != 'true'
         working-directory: live
         run: |
           git config user.name "github-actions[bot]"
