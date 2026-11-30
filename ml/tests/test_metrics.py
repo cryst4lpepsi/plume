@@ -60,3 +60,22 @@ def test_winter_test_is_december_to_february_and_follows_its_training():
     assert str(T0 + np.timedelta64(a, "h")) == "2025-12-01T00" and str(T0 + np.timedelta64(b, "h")) == "2026-03-01T00"
     assert SPLITS["wtrain"][1] == SPLITS["wval"][0] and SPLITS["wval"][1] == a
     assert all(p + s in SPLITS for p in SCHEMES.values() for s in ("train", "val", "test"))
+
+
+def test_exceedance_counts_hits_misses_and_false_alarms():
+    from plume.metrics import exceedance
+    y = np.array([[[10.0, 60.0, 60.0, 10.0]]])
+    pred = np.array([[[60.0, 60.0, 10.0, 10.0]]])
+    mask = np.ones(y.shape, bool)
+    e = exceedance(pred, y, mask, (50.0,))["50"]
+    assert (e["events"], e["hits"], e["misses"], e["false_alarms"]) == (2, 1, 1, 1)
+    assert e["pod"] == 0.5 and e["far"] == 0.5 and round(e["csi"], 4) == round(1 / 3, 4)
+    mask[..., 1] = False                                   # a masked hour counts for nothing
+    assert exceedance(pred, y, mask, (50.0,))["50"]["hits"] == 0
+
+
+def test_spike_mae_uses_the_top_hours():
+    from plume.metrics import spike_mae
+    y = np.arange(1, 11, dtype=float)[None, None, :]
+    s = spike_mae(y + 1, y, np.ones(y.shape, bool), q=0.8)
+    assert s["hours"] == 2 and s["mae"] == 1.0

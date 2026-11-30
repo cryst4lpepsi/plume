@@ -26,6 +26,7 @@ import pandas as pd
 import torch
 from .config import L_IN, HORIZON, to_z, from_z
 from .data import rolling_mean
+from .metrics import THRESHOLDS
 from .predict import read
 from .model import PlumeNet
 from .train import Region
@@ -144,6 +145,10 @@ def score(p, anchor, y, observed, cams=None):
                coverage=round(float(inside[m].mean()), 3) if m.any() else None)
     if cams is not None:
         out["cams"] = mae(np.abs(cams - y))
+    # warnings of polluted hours, as [hits, misses, false alarms] per model; the app sums them over issues
+    models = {"plume": p[..., 1], "persistence": np.broadcast_to(anchor[:, None], y.shape), **({"cams": cams} if cams is not None else {})}
+    out["exceed"] = {f"{th:g}": {k: [int(((y > th) & (v > th) & m).sum()), int(((y > th) & ~(v > th) & m).sum()),
+                                     int((~(y > th) & (v > th) & m).sum())] for k, v in models.items()} for th in THRESHOLDS}
     return out
 
 

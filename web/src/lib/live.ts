@@ -13,7 +13,10 @@ export interface LiveRegion {
   recent: Num[][]                            // [station][48] readings before the issue, cleaned as in training
   observed_last: Num[]                       // last reading in the 48 h before issue (what persistence holds)
 }
-export interface Score { n: number[]; mae: Num[]; persistence: Num[]; cams?: Num[]; coverage: Num }   // cams: from 29 Nov 2026
+export interface Score {
+  n: number[]; mae: Num[]; persistence: Num[]; cams?: Num[]; coverage: Num   // cams: from 29 Nov 2026
+  exceed?: Record<string, Record<'plume' | 'persistence' | 'cams', [number, number, number]>>   // [hits, misses, false alarms] above each threshold, from 30 Nov 2026
+}
 export interface ScoreEntry { final: boolean; scored: string; regions: Partial<Record<'europe' | 'asia' | 'india', Score>> }
 export interface Live {
   issue: string; generated: string; weather: string

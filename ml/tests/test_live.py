@@ -82,3 +82,12 @@ def test_cams_is_scored_on_the_same_hours():
     assert s["n"][0] == 1 and s["n"][1] == 2
     assert s["mae"][1] == 2.0 and s["persistence"][1] == 4.0 and s["cams"][1] == 8.0
     assert "cams" not in score(p, np.array([8.0, 8.0]), y, np.ones((2, 24), bool))
+
+
+def test_live_scores_count_warnings_of_polluted_hours():
+    p = np.zeros((1, 24, 3)); p[..., 1] = 60.0                         # Plume says above 50 all day
+    y = np.full((1, 24), 40.0); y[0, :6] = 80.0                        # it was above 50 for six hours
+    s = score(p, np.array([30.0]), y, np.ones((1, 24), bool), np.full((1, 24), 55.0))
+    assert s["exceed"]["50"]["plume"] == [6, 0, 18]                  # every event caught, 18 false alarms
+    assert s["exceed"]["50"]["persistence"] == [0, 6, 0]             # persistence held 30: missed them all
+    assert s["exceed"]["75"]["cams"] == [0, 6, 0]

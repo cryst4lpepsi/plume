@@ -54,6 +54,9 @@ def test_third_run_end_to_end(tmp_path, monkeypatch):
     assert {"plume", "plume_second_run_inputs", "plume_with_actual_weather", "persistence"} <= set(t)
     assert res["asia"]["slices"]["india"]["test"]["plume"]["seeds"] == 1
     assert res["europe"]["events"]["test"]["fireworks_nights"]["hours"] > 0
+    ex = res["asia"]["extremes"]["test"]
+    assert {"plume", "persistence", "cams"} <= set(ex) and ex["plume"]["exceedance"]["25"]["events"] > 0
+    assert ex["plume"]["spike"]["hours"] > 0 and "india" in res["asia"]["extremes"]
 
 
 def test_third_run_bundle_round_trip(tmp_path, monkeypatch):

@@ -65,6 +65,52 @@ function Trace({ c }: { c: CityLive }) {
   )
 }
 
+/** Warnings of polluted hours, summed over the final scores where Plume, persistence and CAMS were all counted. */
+function Warnings({ rows, view }: { rows: { s?: ScoreEntry['regions'][View] }[]; view: View }) {
+  const MODELS = [['plume', 'Plume'], ['persistence', 'Persistence'], ['cams', 'CAMS']] as const
+  const tot: Record<string, Record<string, [number, number, number]>> = {}
+  let issues = 0
+  for (const { s } of rows) {
+    const ex = s?.exceed
+    if (!ex || !Object.values(ex).every((m) => m.cams)) continue
+    issues++
+    for (const [th, m] of Object.entries(ex)) for (const [k] of MODELS) {
+      const a = ((tot[th] ??= {})[k] ??= [0, 0, 0]); m[k].forEach((v, i) => { a[i] += v })
+    }
+  }
+  const ths = Object.keys(tot).filter((th) => tot[th].plume[0] + tot[th].plume[1] > 0)
+  if (!ths.length) return null
+  const pc = (x: number, y: number) => (y ? `${Math.round((x / y) * 100)}%` : '–')
+  return (
+    <>
+      <h3>Warnings of polluted hours</h3>
+      <p>How often each forecast said an hour would be above a level when it was, and how often it said so when it was not, over {issues} final forecast{issues > 1 ? 's' : ''}. A good warning catches most events with few false alarms; the critical success index (hits over hits, misses and false alarms) weighs both.</p>
+      <div className="table-wrap">
+        <table className="mt">
+          <caption><span>{NAME[view]}: hours above each level, µg/m³, all three forecasts on the same hours. Caught: share of the hours above the level that were forecast above it. False alarms: share of the forecasts above it that were wrong.</span></caption>
+          <thead><tr><th scope="col">Above</th><th scope="col">Hours</th>{MODELS.map(([k, n]) => <th key={k} scope="col">{n}: caught · false · CSI</th>)}</tr></thead>
+          <tbody>
+            {ths.map((th) => {
+              const csi = (k: string) => { const [h, m, f] = tot[th][k]; return h + m + f ? h / (h + m + f) : NaN }
+              const best = Math.max(...MODELS.map(([k]) => csi(k)))
+              return (
+                <tr key={th}>
+                  <th scope="row">{th}</th>
+                  <td>{n0(tot[th].plume[0] + tot[th].plume[1])}</td>
+                  {MODELS.map(([k]) => {
+                    const [h, m, f] = tot[th][k]
+                    return <td key={k} className={csi(k) === best ? 'best' : ''}>{pc(h, h + m)} · {pc(f, h + f)} · {Number.isFinite(csi(k)) ? csi(k).toFixed(2) : '–'}</td>
+                  })}
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+    </>
+  )
+}
+
 function Scores({ scores, view }: { scores: [string, ScoreEntry][]; view: View }) {
   const rows = scores.map(([issue, e]) => ({ issue, e, s: e.regions[view] })).filter((r) => r.s && r.s.n.some((n) => n > 0)).reverse()
   if (!rows.length) return <p className="live-empty">No scores yet. A forecast is first scored 24 hours after it is issued, once the day it covers has been measured.</p>
@@ -96,6 +142,8 @@ function Scores({ scores, view }: { scores: [string, ScoreEntry][]; view: View }
           <figcaption>Mean absolute error of the median forecast by hours ahead, pooled over every final score.</figcaption>
         </figure>
       )}
+      <Warnings rows={fin} view={view} />
+      <h3>Each forecast</h3>
       <div className="table-wrap">
         <table className="mt">
           <caption><span>{NAME[view]}: each issued forecast against what was then measured. Mean absolute error over the 24 hours, µg/m³; CAMS is the newest CAMS run published by the time Plume’s forecast was made, scored from 29 November 2026. A score is provisional for a day while late readings arrive. The last week of issues is listed; the summary and the chart use every final score.</span></caption>

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 from .config import *
 from .data import load, eval_mask, targets, git_commit, haversine
-from .metrics import score, coverage, add_skill
+from .metrics import score, coverage, add_skill, exceedance, spike_mae
 from . import baselines as B
 
 PRED, RUNS, RES = Path("data/preds"), Path("data/runs"), Path("results")
@@ -192,6 +192,33 @@ def masked_table(region, d, split, families, extra_mask):
     return out
 
 
+def extremes(region, d, split, families, sel=None):
+    """Warnings of polluted hours and error on spike hours, every model on the same (origin, station, hour)
+    triples; graph-model figures are the mean over seeds."""
+    t = origins(split); y = np.nan_to_num(targets(d, t)); mask = eval_mask(d, t)
+    if sel is not None:
+        mask = mask & sel[None, :, None]
+    if not mask.any():
+        return None
+    preds = {"persistence": [np.nan_to_num(B.persistence(d, t))], "cams": [np.nan_to_num(B.cams(d, t))]}
+    lg = load_pred(region, split, "lightgbm")
+    if lg is not None:
+        preds["lightgbm"] = [lg]
+    for name, pat in families.items():
+        ps = [load_pred(region, split, pat.format(s=s)) for s in SEEDS]
+        ps = [p[..., 1] for p in ps if p is not None]
+        if ps:
+            preds[name] = ps
+    out = {}
+    for name, ps in preds.items():
+        ex = [exceedance(p, y, mask) for p in ps]
+        avg = {k: {**ex[0][k], **{m: (None if any(e[k][m] is None for e in ex) else round(float(np.mean([e[k][m] for e in ex])), 4))
+                                   for m in ("pod", "far", "csi")}} for k in ex[0]}
+        sp = [spike_mae(p, y, mask) for p in ps]
+        out[name] = {"exceedance": avg, "spike": {**sp[0], "mae": round(float(np.mean([s["mae"] for s in sp])), 4)}, "seeds": len(ps)}
+    return out
+
+
 def main3():
     """Scores of the third run: the chosen inputs against the second run's inputs on the same data, against
     LightGBM with the chosen inputs, with the forecast weather against the weather that happened, in
@@ -215,6 +242,10 @@ def main3():
                 fire, hol = event_hours(d, origins(split))
                 ev[split] = {"fireworks_nights": masked_table(region, d, split, fam, fire), "holidays": masked_table(region, d, split, fam, hol)}
             r["events"] = ev
+        r["extremes"] = {"test": extremes(region, d, "test", V3), "winter": extremes(region, d, "wtest", V3W)}
+        if "india" in groups:
+            r["extremes"]["india"] = {"test": extremes(region, d, "test", V3, groups["india"]),
+                                      "winter": extremes(region, d, "wtest", V3W, groups["india"])}
         res[region] = r
     RES.mkdir(exist_ok=True)
     (RES / "run3.json").write_text(json.dumps(res))
