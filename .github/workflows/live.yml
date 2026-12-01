@@ -4,12 +4,12 @@ name: Live forecast
 # time so late readings have arrived, and score the issues 24 and 48 hours before it. Results go to the `live`
 # branch (forecasts/, scores.json, latest.json, globe/), which the app reads. That branch holds one commit,
 # replaced each run: its files are rewritten every 6 hours and scores.json keeps the record.
-# GitHub can delay or drop scheduled runs when it is busy, so each issue gets a second try 90 minutes later,
-# off the top of the hour; a try that finds its issue already published stops.
+# GitHub delays scheduled runs by hours and sometimes drops several in a row, so the job is tried twice an
+# hour, off the top of the hour. A try stops within seconds if the latest issue due (00, 06, 12 or 18 UTC, three
+# hours on) is already published, so a dropped run costs at most half an hour.
 on:
   schedule:
-    - cron: "17 3,9,15,21 * * *"
-    - cron: "47 4,10,16,22 * * *"
+    - cron: "17,47 * * * *"
   workflow_dispatch:
     inputs:
       issue:

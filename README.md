@@ -167,7 +167,7 @@ graph is run, because a station's forecast depends on its neighbours. Needs PyTo
 
 ### Live forecasts
 
-`.github/workflows/live.yml` runs every 6 hours, three hours after each issue time (00, 06, 12, 18 UTC), with a second try in case GitHub skips one. It fetches the last 72 hours of readings
+`.github/workflows/live.yml` runs every 6 hours, three hours after each issue time (00, 06, 12, 18 UTC), tried twice an hour so a run GitHub drops is made up. It fetches the last 72 hours of readings
 (OpenAQ and the EEA's up-to-date feed), weather (ECMWF IFS and GFS via Open-Meteo) and fires (NASA FIRMS),
 issues a forecast with the v2.0 models, and scores the forecasts issued 24 and 48 hours earlier against
 what was measured. Results go to the [`live` branch](https://github.com/cryst4lpepsi/plume/tree/live). To run
