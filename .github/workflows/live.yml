@@ -4,9 +4,10 @@ name: Live forecast
 # time so late readings have arrived, and score the issues 24 and 48 hours before it. Results go to the `live`
 # branch (forecasts/, scores.json, latest.json, globe/), which the app reads. That branch holds one commit,
 # replaced each run: its files are rewritten every 6 hours and scores.json keeps the record.
-# GitHub delays scheduled runs by hours and sometimes drops several in a row, so the job is tried twice an
-# hour, off the top of the hour. A try stops within seconds if the latest issue due (00, 06, 12 or 18 UTC, three
-# hours on) is already published, so a dropped run costs at most half an hour.
+# GitHub's scheduler is best-effort: it delays runs by hours and once started none for a day. So an outside
+# cron service also starts this workflow every 30 minutes through the API (workflow_dispatch); the schedule
+# below stays as a second source. Any run without an explicit issue stops within seconds if the latest issue
+# due (00, 06, 12 or 18 UTC, three hours on) is already published; give `issue` to force a run.
 on:
   schedule:
     - cron: "17,47 * * * *"
@@ -39,9 +40,9 @@ jobs:
             git -C live checkout --orphan live-new
             git -C live rm -rfq .
           fi
-      - name: Skip if today's forecast is already published
+      - name: Skip if the latest due issue is already published
         id: done
-        if: github.event_name == 'schedule'
+        if: ${{ !inputs.issue }}
         run: |
           want="$(python3 -c 'import datetime as d; n=d.datetime.now(d.timezone.utc)-d.timedelta(hours=3); print(n.strftime("%Y-%m-%dT") + "%02d:00Z" % (n.hour - n.hour % 6))')"
           have="$(python3 -c 'import json; print(json.load(open("live/latest.json"))["issue"])' 2>/dev/null || true)"
