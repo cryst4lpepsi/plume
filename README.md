@@ -17,7 +17,7 @@ with a P10 to P90 range. The same forecasts are shown two ways:
   model against its baselines.
 
 A **Methods** page reports how good the model is, region by region, including where it loses, and a
-**Live** page shows today's forecast and how the daily forecasts have scored since they started.
+**Live** page shows today's forecast and how the live forecasts have scored since they started.
 
 Globe and Terminal replay a **held-out test period** (September and October 2026), and switch to **Live**
 to show the same model on today's readings, issued every 6 hours. The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
@@ -25,6 +25,12 @@ to show the same model on today's readings, issued every 6 hours. The replay cov
 ![Globe](docs/screenshots/globe-observed-1440.png)
 
 ![Terminal](docs/screenshots/terminal-1440.png)
+
+The Globe in Live mode, with today's forecast, and the Live page with its scores against persistence and CAMS:
+
+![Globe, live](docs/screenshots/globe-live-1440.png)
+
+![Live page](docs/screenshots/live-top-1440.png)
 
 ## Results
 

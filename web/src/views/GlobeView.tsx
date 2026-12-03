@@ -28,7 +28,7 @@ const MODES: { value: Mode; label: string; title: string }[] = [
 const REGION_OPTS: { value: RegionView; label: string }[] = [{ value: 'europe', label: 'Europe' }, { value: 'asia', label: 'Asia' }, { value: 'india', label: 'India' }, { value: 'both', label: 'Both' }]
 const MODE_NOTE: Record<Mode, (h: number) => string> = {
   observed: () => 'Measured values at the time shown. Areas far from any station stay dark.',
-  forecast: (h) => `Median (P50) forecast for ${h} h after the replay time, from the latest 6-hourly issue.`,
+  forecast: (h) => `Median (P50) forecast for ${h} h after the time shown, from the latest 6-hourly issue.`,
   error: (h) => `Absolute error of the P50 forecast issued at least ${h} h earlier, against what was then measured.`,
   influence: () => 'Arcs show the graph edges the model weights most for this issue; they brighten toward the receiving station.',
 }
