@@ -186,6 +186,23 @@ PYTHONPATH=ml python -m plume.live --bundles data/bundle --out live
 The models were trained on ERA5 weather, which arrives five days late; DECISIONS.md has what the swap to
 forecast-model weather costs (under 0.5%).
 
+### Third run on Kaggle
+
+`notebooks/plume_kaggle.ipynb` runs the third run (DECISIONS.md, "Third run"): new input groups, each kept
+only if it earns its place on validation, with validation and test on archived weather forecasts.
+
+1. Fetch the archived forecasts once on your own computer; the free API limit makes this take a few days, and
+   it resumes where it stopped:
+   ```bash
+   PYTHONPATH=ml python -m plume_data.fcwx --bundles data/bundle
+   ```
+2. Zip `data/fcwx/d1_*.npy`, `d2_*.npy` and `cells.json`, and upload them to Kaggle as a private dataset
+   named `plume-fcwx`.
+3. In the notebook: attach `plume-fcwx`, add the secrets `KAGGLE_USERNAME`, `KAGGLE_KEY` and `FIRMS_MAP_KEY`,
+   then Save Version, Save & Run All. It takes two sessions and continues from its checkpoints. The output
+   shows the forecast-weather check, the inputs the selection kept, and a summary of the results; the full
+   results are in `results/run3.json` inside `plume_results.zip`.
+
 ## Layout
 
 ```
