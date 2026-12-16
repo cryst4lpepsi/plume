@@ -228,6 +228,14 @@ export default function LiveView() {
               <h2>How the live forecasts have done</h2>
               <p>Each run compares the forecasts issued 24 and 48 hours earlier with what was measured, on the hours that were really measured at stations with a reading before the issue. Persistence, the last reading held for 24 hours, is scored on the same hours. These are the same rules as the test period on the Methods page.</p>
               <Scores scores={Object.entries(live.scores)} view={view} />
+              {live.bias && (
+                <>
+                  <h3>Bias correction</h3>
+                  <p>Some stations are forecast consistently too high or too low. Each final score teaches every station its own average miss, and a corrected forecast, shifted by it, is issued and scored alongside. It is shown here only if, over at least {live.bias.needed} final forecasts, it beats the uncorrected one by {Math.round(live.bias.min_gain * 100)}% in both Europe and Asia.{' '}
+                    {live.bias.published ? <strong>It has, so the forecasts on this page are corrected.</strong>
+                      : <>So far {live.bias.finals} of {live.bias.needed} final forecasts are in{(['europe', 'asia'] as const).filter((r) => live.bias!.pooled[r].plume != null).map((r) => `; ${r === 'europe' ? 'Europe' : 'Asia'}: ${live.bias!.pooled[r].corrected!.toFixed(2)} corrected against ${live.bias!.pooled[r].plume!.toFixed(2)}`).join('')}. The forecasts shown are uncorrected.</>}</p>
+                </>
+              )}
             </section>
           </>
         )}

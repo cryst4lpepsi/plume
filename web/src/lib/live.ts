@@ -15,6 +15,7 @@ export interface LiveRegion {
 }
 export interface Score {
   n: number[]; mae: Num[]; persistence: Num[]; cams?: Num[]; coverage: Num   // cams: from 29 Nov 2026
+  corrected?: Num[]                          // the bias-corrected median, from 16 Dec 2026
   exceed?: Record<string, Record<'plume' | 'persistence' | 'cams', [number, number, number]>>   // [hits, misses, false alarms] above each threshold, from 30 Nov 2026
 }
 export interface ScoreEntry { final: boolean; scored: string; regions: Partial<Record<'europe' | 'asia' | 'india', Score>> }
@@ -24,6 +25,8 @@ export interface Live {
   regions: Record<'europe' | 'asia', LiveRegion>
   scores: Record<string, ScoreEntry>       // by issue time, oldest first
   globe?: { t0: string; hours: number; originStart: number; originStep: number; origins: number; issued: boolean[] }
+  bias?: { published: boolean; finals: number; needed: number; min_gain: number; since: string
+           pooled: Record<'europe' | 'asia', { plume: number | null; corrected: number | null }> }
 }
 
 type State = { live: Live | null; error: string | null }
