@@ -142,6 +142,18 @@ def scaled_weather(u, v, t2, rh, pr):
     return np.stack([u / 5, v / 5, (t2 - 10) / 10, rh, np.log1p(np.maximum(pr, 0))], -1).astype(np.float32)
 
 
+def fc_array(name):
+    """data/fcwx/{name}.npy, or its halves {name}.part0.npy and .part1.npy (split by grid cell so each piece
+    uploads under a 10 MB limit), joined back together."""
+    f = FCWX / f"{name}.npy"
+    if f.exists():
+        return np.load(f)
+    parts = sorted(FCWX.glob(f"{name}.part*.npy"))
+    if not parts:
+        raise FileNotFoundError(f)
+    return np.concatenate([np.load(x) for x in parts])
+
+
 def forecast_weather(lat, lon):
     """[T, N, 2, 5] archived forecasts (one and two days ahead) at each station's grid cell, or None if
     plume_data.fcwx has not been run. A station more than one cell from any fetched cell gets NaN."""
@@ -153,7 +165,7 @@ def forecast_weather(lat, lon):
     out = np.full((NH, len(lat), 2, 5), np.nan, np.float16)
     mag = lambda t: np.exp(17.625 * t / (243.04 + t))
     for k, lead in enumerate((1, 2)):
-        a = {v: np.load(FCWX / f"d{lead}_{v}.npy")[near].T.astype(np.float32) for v in FC_VARS}     # [T, N]
+        a = {v: fc_array(f"d{lead}_{v}")[near].T.astype(np.float32) for v in FC_VARS}     # [T, N]
         spd, dirn = a["wind_speed_10m"], np.radians(a["wind_direction_10m"])
         rh = np.clip(mag(a["dew_point_2m"]) / mag(a["temperature_2m"]), 0, 1)
         w = scaled_weather(-spd * np.sin(dirn), -spd * np.cos(dirn), a["temperature_2m"], rh, a["precipitation"])

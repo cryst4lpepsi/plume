@@ -81,3 +81,12 @@ def test_lightgbm_sees_the_same_hours_ahead():
     assert near.shape == (2 * 4, 9) and np.all(near[:, 4:9] == 2) and np.all(far[:, 4:9] == 3)
     assert np.all(ahead_features(d, t, 20, ("cal", "fwx"), forecast=False)[:, 4:9] == 1)
     assert ahead_features(d, t, 5, (), forecast=True) is None
+
+
+def test_forecast_arrays_split_in_halves_are_joined(tmp_path, monkeypatch):
+    from plume import data as D
+    monkeypatch.setattr(D, "FCWX", tmp_path)
+    a = np.arange(12, dtype=np.float16).reshape(4, 3)
+    np.save(tmp_path / "d1_x.part0.npy", a[:2]); np.save(tmp_path / "d1_x.part1.npy", a[2:])
+    np.save(tmp_path / "d2_x.npy", a)
+    assert np.array_equal(D.fc_array("d1_x"), a) and np.array_equal(D.fc_array("d2_x"), a)
