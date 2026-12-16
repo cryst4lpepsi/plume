@@ -14,6 +14,8 @@ Writes into --out:
   forecasts/{issue}.json  the issued forecasts of the last three days (what the scores and the globe read)
   scores.json             one entry per scored issue: MAE of the P50 by horizon, persistence MAE, P10-P90 coverage
   latest.json             what the app shows: the newest forecast, recent readings and the recent scores
+  bias.json               each station's learned bias (plume.bias); a corrected forecast is issued and scored
+                          alongside, and published only once plume.bias.decide() says it has earned it
   globe/{region}/*        the live window in the replay's binary format (obs, wind, fc, att), so the Globe and
                           the Terminal can show it: 72 h measured and 24 h ahead, with every issue of the last
                           48 hours
@@ -31,6 +33,7 @@ from .predict import read
 from .model import PlumeNet
 from .train import Region
 from . import live_sources as src
+from . import bias
 from plume_data.prepare import clean, interp_short
 from plume_data.firms import fire_load, RADII_KM, WINDOW as FIRE_WINDOW
 
@@ -131,7 +134,7 @@ def forecast(meta, weights, static, d, t):
     return from_z(q[0].numpy()), att
 
 
-def score(p, anchor, y, observed, cams=None):
+def score(p, anchor, y, observed, cams=None, corrected=None):
     """MAE of the P50 by horizon for the model, persistence and (if given) CAMS, P10-P90 coverage and counts.
     p [N,24,3]; anchor [N] persistence value (NaN without a reading in the 48 h before issue); y, observed,
     cams [N,24]. All are scored on the same hours."""
@@ -145,8 +148,11 @@ def score(p, anchor, y, observed, cams=None):
                coverage=round(float(inside[m].mean()), 3) if m.any() else None)
     if cams is not None:
         out["cams"] = mae(np.abs(cams - y))
+    if corrected is not None:          # the bias-corrected median, on the same hours
+        out["corrected"] = mae(np.abs(corrected - y))
     # warnings of polluted hours, as [hits, misses, false alarms] per model; the app sums them over issues
-    models = {"plume": p[..., 1], "persistence": np.broadcast_to(anchor[:, None], y.shape), **({"cams": cams} if cams is not None else {})}
+    models = {"plume": p[..., 1], "persistence": np.broadcast_to(anchor[:, None], y.shape), **({"cams": cams} if cams is not None else {}),
+              **({"corrected": corrected} if corrected is not None else {})}
     out["exceed"] = {f"{th:g}": {k: [int(((y > th) & (v > th) & m).sum()), int(((y > th) & ~(v > th) & m).sum()),
                                      int((~(y > th) & (v > th) & m).sum())] for k, v in models.items()} for th in THRESHOLDS}
     return out
@@ -201,6 +207,10 @@ def main(argv=None):
     key_oaq, key_firms = os.environ["OPENAQ_API_KEY"], os.environ["FIRMS_MAP_KEY"]
     day = lambda t: str(t.astype("datetime64[D]"))
     issued, latest, cover = {}, {}, {}
+    bias_f, scores_f = out / "bias.json", out / "scores.json"
+    learned = bias.load(bias_f)
+    scores = json.loads(scores_f.read_text()) if scores_f.exists() else {}
+    verdict = bias.decide(scores)          # decided on the scores so far, before this run adds any
     for region in REGIONS:
         meta, d, weights = read(Path(a.bundles) / f"plume-{region}.npz")
         st = meta["stations"]
@@ -220,7 +230,10 @@ def main(argv=None):
         q, att = forecast(meta, weights, static, D, hours - 1)
         print(f"{region}: weather, fires and forecast {time.time() - t_run:.0f}s", flush=True)
         anchor = from_z(D["anchor"][-1])
-        issued[region] = dict(ids=[s["id"] for s in st], p=r1(q), persistence=r1(anchor), att=att.tolist())
+        ids = [s["id"] for s in st]
+        q_bc = bias.correct(learned, region, ids, q)
+        issued[region] = dict(ids=ids, p=r1(q), p_bc=r1(q_bc), persistence=r1(anchor), att=att.tolist())
+        shown = q_bc if verdict["published"] else q
         try:
             cams, run = src.cams_forecast(CAMS_MODEL[region], static["lat"], static["lon"], issue, issue + np.timedelta64(LAG, "h"))
         except Exception as e:      # scoring CAMS is a comparison, not part of the forecast: carry on without it
@@ -232,16 +245,14 @@ def main(argv=None):
         cover[region] = dict(stations=len(st), with_reading_48h=int(seen48.sum()),
                              by_source={s: [int(seen48[[o == s for o in origin]].sum()), origin.count(s)] for s in ("eea", "openaq")})
         latest[region] = dict(tag=meta["tag"], commit=meta["commit"], ids=[s["id"] for s in st],
-                              p10=r1(q[..., 0]), p50=r1(q[..., 1]), p90=r1(q[..., 2]),
+                              p10=r1(shown[..., 0]), p50=r1(shown[..., 1]), p90=r1(shown[..., 2]),
                               recent=r1(D["pm"][-L_IN:].T), observed_last=r1(anchor))
         latest[region]["_obs"] = (D["pm"], D["observed"], [s["iso"] for s in st])
-        latest[region]["_globe"] = (D["pm"], np.concatenate([D["wind"][..., 0:2], ahead]), q, att)
+        latest[region]["_globe"] = (D["pm"], np.concatenate([D["wind"][..., 0:2], ahead]), shown, att)
     f = out / "forecasts" / f"{issue}.json"
     f.write_text(json.dumps(dict(issue=f"{issue}:00Z", regions=issued), separators=(",", ":")))
 
     # scoring: the forecasts issued 24 and 48 hours ago, against the readings fetched in this run
-    scores_f = out / "scores.json"
-    scores = json.loads(scores_f.read_text()) if scores_f.exists() else {}
     for k in range(1, SCORE_DAYS + 1):
         prev = forecast_file(out, issue - np.timedelta64(24 * k, "h"))
         if not prev.exists():
@@ -258,15 +269,21 @@ def main(argv=None):
             p = np.array(R["p"], np.float64)[ok]
             an = np.array([np.nan if x is None else x for x in R["persistence"]], np.float64)[ok]
             cm = np.array([[np.nan if x is None else x for x in r] for r in R["cams"]], np.float64)[ok] if "cams" in R else None
+            bc = np.array(R["p_bc"], np.float64)[ok][..., 1] if "p_bc" in R else None
             y = pm[row + 1:row + 1 + HORIZON][:, cols[ok]].T
             o = observed[row + 1:row + 1 + HORIZON][:, cols[ok]].T
-            entry["regions"][region] = score(p, an, y, o, cm)
+            entry["regions"][region] = score(p, an, y, o, cm, bc)
             if region == "asia":
                 india = np.array([c == "IN" for c in iso])[cols[ok]]
-                entry["regions"]["india"] = score(p[india], an[india], y[india], o[india], None if cm is None else cm[india])
+                sub = lambda a: None if a is None else a[india]
+                entry["regions"]["india"] = score(p[india], an[india], y[india], o[india], sub(cm), sub(bc))
+            if entry["final"]:          # learn each station's bias from the uncorrected forecast's final score
+                bias.update(learned, region, [int(i) for i in np.array(R["ids"])[ok]], p[..., 1], y, o)
         scores[P["issue"]] = entry
     scores = dict(sorted(scores.items())[-480:])        # 120 days of 6-hourly issues
     scores_f.write_text(json.dumps(scores, separators=(",", ":")))
+    learned.setdefault("since", f"{issue}:00Z")
+    bias_f.write_text(json.dumps(learned, separators=(",", ":")))
 
     globe = write_globe(out, issue, t0, latest)
     for region in REGIONS:
@@ -275,7 +292,7 @@ def main(argv=None):
     (out / "latest.json").write_text(json.dumps(dict(
         issue=f"{issue}:00Z", generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), coverage=cover,
         weather="ECMWF IFS (wind, temperature, dew point, precipitation) and GFS (boundary-layer height) via Open-Meteo",
-        regions=latest, scores=recent, globe=globe), separators=(",", ":")))
+        regions=latest, scores=recent, globe=globe, bias=dict(verdict, since=learned["since"])), separators=(",", ":")))
     for old in (out / "forecasts").glob("*.json"):
         if old.stem < str(issue - np.timedelta64(24 * KEEP_DAYS, "h")):
             old.unlink()
