@@ -210,7 +210,7 @@ def main(argv=None):
     bias_f, scores_f = out / "bias.json", out / "scores.json"
     learned = bias.load(bias_f)
     scores = json.loads(scores_f.read_text()) if scores_f.exists() else {}
-    verdict = bias.decide(scores)          # decided on the scores so far, before this run adds any
+    verdict = bias.decide(scores, learned.get("since", ""))   # on the scores so far, before this run adds any
     for region in REGIONS:
         meta, d, weights = read(Path(a.bundles) / f"plume-{region}.npz")
         st = meta["stations"]

@@ -12,7 +12,7 @@ def test_a_station_forecast_too_low_learns_to_shift_up():
         bias.update(state, "europe", ids, p50, y, obs)
     q = np.stack([p50 * 0.8, p50, p50 * 1.2], -1)
     c = bias.correct(state, "europe", ids, q)
-    assert c[0, 0, 1] > 13 and c[0, 0, 1] < 20                 # moved up toward 20, shrunk and decayed so not all the way
+    assert 17 < c[0, 0, 1] < 20                                # moved up toward 20; shrunk (40 of 48), so not all the way
     assert np.allclose(c[1], q[1], atol=1e-6)                  # an unbiased station is left alone
     assert np.all(np.diff(c[0, 0]) > 0)                        # quantiles keep their order
     json.dumps(state)                                          # the state is plain JSON
@@ -47,3 +47,19 @@ def test_published_only_after_enough_finals_with_a_clear_gain():
     assert not bias.decide(small)["published"]                                 # 1% better: not enough
     prov = {f"i{k}": entry(False, 5.0, 4.0) for k in range(bias.MIN_FINALS)}
     assert not bias.decide(prov)["published"]                                  # provisional scores do not count
+
+
+def test_one_score_already_gives_the_full_mean_before_the_shrink():
+    state = {}
+    y = np.full((1, 24), 20.0); p50 = np.full((1, 24), 10.0)
+    bias.update(state, "asia", [1], p50, y, np.ones((1, 24), bool))
+    assert np.allclose(state["asia"]["b"][0], bias.z(20.0) - bias.z(10.0), atol=1e-3)   # not ALPHA times it
+    c = bias.correct(state, "asia", [1], np.stack([p50, p50, p50], -1))
+    assert 10.5 < c[0, 0, 1] < 12                                                         # but shrunk by 1 / (1 + 8)
+
+
+def test_the_test_counts_only_scores_from_its_start():
+    old = {f"2026-12-0{k}T00:00Z": entry(True, 5.0, 4.8) for k in range(1, 9)}
+    new = {f"2026-12-2{k}T00:00Z": entry(True, 5.0, 4.8) for k in range(0, 9)}
+    v = bias.decide({**old, **new}, since="2026-12-20")
+    assert v["finals"] == 9

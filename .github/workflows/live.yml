@@ -31,15 +31,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check out the live branch
+        # never start the branch afresh here: on 18 December 2026 a timed-out check was read as "no branch" and
+        # an empty one replaced the record. If the branch cannot be fetched, the run fails and pushes nothing.
         run: |
-          if git ls-remote --exit-code --heads origin live > /dev/null; then
-            git fetch --depth 1 origin live
-            git worktree add live origin/live
-          else
-            git worktree add --detach live
-            git -C live checkout --orphan live-new
-            git -C live rm -rfq .
-          fi
+          for i in 1 2 3; do git fetch --depth 1 origin live && break; sleep 30; done
+          git worktree add live origin/live
+          test -f live/scores.json
       - name: Skip if the latest due issue is already published
         id: done
         if: ${{ !inputs.issue }}
