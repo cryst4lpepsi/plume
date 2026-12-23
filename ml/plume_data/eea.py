@@ -18,6 +18,7 @@ from .regions import START, region_of
 from .s3 import session, get
 
 API = "https://eeadmz1-downloads-api-appservice.azurewebsites.net/ParquetFile/urls"
+SAVED = Path(__file__).with_name("eea_stations.json")
 META = "https://discomap.eea.europa.eu/App/AQViewer/download?fqn=Airquality_Dissem.b2g.measurements&f=csv"
 DATASETS = (2, 1)          # 2 = verified (E1a), 1 = up-to-date (E2a)
 OUT, DISC = Path("data/raw_hourly_eea"), Path("data/discover")
@@ -119,7 +120,13 @@ async def main():
     t0 = time.time()
     async with session(24) as sess:
         by, iso = await urls_by_point(sess)
-        meta = await metadata(sess, by, iso)
+        try:
+            meta = await metadata(sess, by, iso)
+        except Exception as e:
+            # since December 2026 the EEA answers 403 to this download; the pinned stations' metadata, saved
+            # from it on 17 November 2026, is all the station selection needs
+            print(f"EEA station metadata unavailable ({e}); using the saved copy of the pinned stations", flush=True)
+            meta = {c["key"]: c for c in json.loads(SAVED.read_text(encoding="utf-8")) if c["key"] in by}
         (DISC / "eea_candidates.json").write_text(json.dumps(list(meta.values()), ensure_ascii=False), encoding="utf-8")
         print(len(by), "sampling points,", len(meta), "with coordinates in the Europe box", flush=True)
         keys = sorted(meta)
