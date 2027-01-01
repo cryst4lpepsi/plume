@@ -311,7 +311,7 @@ export default function TerminalView() {
               ))}
             </tbody>
           </table>
-          <p className="foot">Read from results/main.json (commit {COMMIT}).{region === 'india' && ` India is the ${INDIA_STATIONS} Indian stations of the Asia model, scored on their own (results/slices.json); winter is the separate December to February test.`} CAMS is a stitched short-lead series, not a true {horizon} h forecast, and its grid is 0.1° in Europe but 0.4° in Asia.</p>
+          <p className="foot">Read from results/run3.json (third run, commit {COMMIT}).{region === 'india' && ` India is the ${INDIA_STATIONS} Indian stations of the Asia model, scored on their own; winter is the separate December to February test.`} CAMS is a stitched short-lead series, not a true {horizon} h forecast, and its grid is 0.1° in Europe but 0.4° in Asia.</p>
         </Panel>
         <Panel id="compare" title="Region compare" aside="now, observed">
           <table className="tt compare">

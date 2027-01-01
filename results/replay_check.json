@@ -1,22 +1,22 @@
 {
  "script": "ml/plume/export.py",
- "commit": "808f56b",
+ "commit": "9c5738a",
  "note": "MAE over the exported replay issues only (float32 source); check_export.py recomputes these from the shipped float16 files.",
  "replay_days": 56,
  "issue_step_h": 6,
  "europe": {
-  "n": 3574123,
-  "mae_plume_p50": 2.707262732703939,
-  "mae_lightgbm": 2.7795383650758523,
-  "mae_persistence": 3.6102008800480565,
-  "coverage_p10_p90": 0.8071445778446908
+  "n": 3575585,
+  "mae_plume_p50": 2.564645225886114,
+  "mae_lightgbm": 2.6473637181048697,
+  "mae_persistence": 3.6078594132149004,
+  "coverage_p10_p90": 0.8062809302533711
  },
  "asia": {
   "n": 1998377,
-  "mae_plume_p50": 4.725430186596423,
-  "mae_lightgbm": 4.854455390549431,
+  "mae_plume_p50": 4.7338935546195735,
+  "mae_lightgbm": 4.77656218020924,
   "mae_persistence": 6.168750941388937,
-  "coverage_p10_p90": 0.803457505765929
+  "coverage_p10_p90": 0.7909418493107157
  },
- "total_bytes": 60460023
+ "total_bytes": 60460116
 }

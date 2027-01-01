@@ -41,7 +41,7 @@ export function StationDetail({ dense }: { dense?: boolean }) {
       <dl className="detail-facts">
         {Number.isFinite(mm) && Number.isFinite(pm) && se.n[s] > 0 && (
           <div>
-            <dt>Test-period error here</dt>
+            <dt>Test-period error here (second-run model)</dt>
             <dd><span className="num">{mm.toFixed(2)}</span> µg/m³ MAE for the model, <span className="num">{pm.toFixed(2)}</span> for persistence
               {' '}({mm < pm ? `${((1 - mm / pm) * 100).toFixed(0)}% lower` : `${((mm / pm - 1) * 100).toFixed(0)}% higher: persistence wins at this station`}).</dd>
           </div>

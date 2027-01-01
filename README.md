@@ -19,8 +19,8 @@ with a P10 to P90 range. The same forecasts are shown two ways:
 A **Methods** page reports how good the model is, region by region, including where it loses, and a
 **Live** page shows today's forecast and how the live forecasts have scored since they started.
 
-Globe and Terminal replay a **held-out test period** (September and October 2026), and switch to **Live**
-to show the same model on today's readings, issued every 6 hours. The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
+Globe and Terminal replay a **held-out test period** (September and October 2026) with the third run's model, and switch to **Live**
+to show forecasts from today's readings, issued every 6 hours by the released models (see Live forecasts below). The replay covers 724 stations in Europe (646 from the European Environment Agency, 78 from OpenAQ) and 423 in Asia.
 
 ![Globe](docs/screenshots/globe-observed-1440.png)
 
@@ -34,79 +34,130 @@ The Globe in Live mode, with today's forecast, and the Live page with its scores
 
 ## Results
 
-Every number here is written by `ml/tools/report_tables.py` from `results/*.json`. All models are scored on
-the same forecasts: every hourly origin in August to October 2026, every station that reported in the
-previous 48 hours, every horizon whose target hour was really measured. The graph model's rows are the mean
-and standard deviation of three seeds. Bold marks the lowest error in a column.
+Every number here is written by `ml/tools/report_tables.py` from `results/*.json`; these are the third run's
+(`results/run3.json`). All models are scored on the same forecasts: every hourly origin in August to October
+2026, every station that reported in the previous 48 hours, every horizon whose target hour was really
+measured. The graph model and LightGBM see the weather as it was forecast before each issue, never the
+weather that happened. The graph model's rows are the mean and standard deviation of three seeds. Bold marks
+the lowest error among the forecasts in a column.
 
-**Headline, stated plainly.** The graph model is the most accurate of the five models on mean absolute
-error over all 24 horizons in both regions, but its margin over LightGBM, which sees no neighbours, is
-modest: 3.7% in Europe and 3.7% in Asia. It ties LightGBM at 1 h. Wind-aware edges add nothing measurable
-over distance-only edges. In a separate winter test the margin shrinks to 1.2% and 0.6%, and at Indian
-stations in winter LightGBM is better. For stations it has never seen, the graph model beats interpolation
-in Asia and is slightly behind it in Europe. Details and caveats are in [REPORT.md](REPORT.md).
+**Headline, stated plainly.** Two new inputs passed a selection rule fixed before training: the weather
+forecast for each hour ahead, and CAMS PM2.5. With them the graph model's mean absolute error over all 24
+horizons is 2.462 µg/m³ in Europe and 4.344 in Asia, 4.5% and 1.3% lower than the same model on the second
+run's inputs. Its margin over LightGBM, which sees no neighbours but gets the same inputs, is 3.8% in both
+regions, no larger than in the second run: the new inputs help LightGBM about as much. LightGBM is level at
+1 h, and in Europe the gap at 24 h is 1.0%. In winter the margin is 2.5% in Europe and 4.0% in Asia, and the
+graph model is now ahead at Indian stations in winter (5.5%). Forecast-weather errors cost 0.6% to 1.4%
+against the weather that happened. Warnings of hours above 75 µg/m³ remain weak. Details and caveats are in
+[REPORT.md](REPORT.md).
 
-<!-- results:main:start -->
-**Europe** (MAE, µg/m³, test period; chosen model: shared)
-
-| Model | 1 h | 3 h | 6 h | 12 h | 24 h | Skill vs persistence at 24 h |
-|---|---:|---:|---:|---:|---:|---:|
-| Plume graph model | 1.35 ±0.00 | **2.01 ±0.00** | **2.38 ±0.00** | **2.69 ±0.00** | **2.99 ±0.01** | +18.4% |
-| LightGBM (no graph) | **1.35** | 2.10 | 2.50 | 2.79 | 3.02 | +17.5% |
-| Persistence | 1.47 | 2.54 | 3.31 | 3.78 | 3.67 | reference |
-| Seasonal naive | 3.62 | 3.64 | 3.65 | 3.66 | 3.67 | +0.0% |
-| CAMS via Open-Meteo | 3.58 | 3.59 | 3.59 | 3.59 | 3.59 | +2.1% |
-
-**Asia** (MAE, µg/m³, test period; chosen model: shared)
+<!-- results:run3_main:start -->
+**Europe** (MAE, µg/m³, test period August to October 2026; shared model, inputs fwx and cams, forecast weather)
 
 | Model | 1 h | 3 h | 6 h | 12 h | 24 h | Skill vs persistence at 24 h |
 |---|---:|---:|---:|---:|---:|---:|
-| Plume graph model | **2.43 ±0.01** | **3.52 ±0.01** | **4.08 ±0.01** | **4.57 ±0.01** | **5.05 ±0.01** | +15.4% |
-| LightGBM (no graph) | 2.46 | 3.69 | 4.28 | 4.73 | 5.17 | +13.4% |
+| Plume graph model | 1.34 ±0.00 | **1.97 ±0.01** | **2.30 ±0.01** | **2.57 ±0.01** | **2.80 ±0.01** | +23.7% |
+| Plume, second run's inputs | 1.35 ±0.00 | 2.01 ±0.00 | 2.37 ±0.00 | 2.69 ±0.00 | 2.99 ±0.01 | +18.4% |
+| LightGBM (no graph, same inputs) | **1.33** | 2.06 | 2.42 | 2.67 | 2.82 | +22.9% |
+| Persistence | 1.47 | 2.54 | 3.31 | 3.78 | 3.66 | reference |
+| Seasonal naive | 3.61 | 3.64 | 3.65 | 3.66 | 3.66 | +0.0% |
+| CAMS via Open-Meteo | 3.58 | 3.58 | 3.58 | 3.59 | 3.59 | +2.1% |
+| Plume given the weather that happened (not a forecast) | 1.34 ±0.00 | 1.96 ±0.01 | 2.29 ±0.01 | 2.55 ±0.01 | 2.77 ±0.01 | +24.4% |
+
+**Asia** (MAE, µg/m³, test period August to October 2026; shared model, inputs fwx and cams, forecast weather)
+
+| Model | 1 h | 3 h | 6 h | 12 h | 24 h | Skill vs persistence at 24 h |
+|---|---:|---:|---:|---:|---:|---:|
+| Plume graph model | 2.44 ±0.01 | **3.51 ±0.02** | **4.07 ±0.03** | **4.52 ±0.02** | **4.94 ±0.02** | +17.3% |
+| Plume, second run's inputs | **2.43 ±0.01** | 3.52 ±0.01 | 4.08 ±0.01 | 4.57 ±0.01 | 5.05 ±0.01 | +15.4% |
+| LightGBM (no graph, same inputs) | 2.44 | 3.65 | 4.24 | 4.68 | 5.12 | +14.4% |
 | Persistence | 2.63 | 4.28 | 5.36 | 5.95 | 5.98 | reference |
 | Seasonal naive | 5.76 | 5.85 | 5.91 | 5.94 | 5.98 | +0.0% |
 | CAMS via Open-Meteo | 9.47 | 9.47 | 9.47 | 9.47 | 9.46 | -58.4% |
+| Plume given the weather that happened (not a forecast) | 2.43 ±0.01 | 3.51 ±0.02 | 4.06 ±0.03 | 4.49 ±0.02 | 4.88 ±0.02 | +18.3% |
 
-<!-- results:main:end -->
+<!-- results:run3_main:end -->
 
 How to read this:
 
+- **The honest test of the graph is the LightGBM row**: same inputs, no neighbours.
+- **The second-run-inputs row** is the same graph model trained again on the second run's inputs, on the same
+  data; the difference is what the new inputs are worth.
+- **The last row is not a forecast.** It is the same model given the weather that happened, an upper bound
+  that shows what forecast-weather errors cost.
 - **CAMS is not a fair 24-hour comparison.** The series Open-Meteo stores is stitched from recent forecast
   runs, so each value was made a few hours ahead. Its row is flat across horizons for that reason. Europe
   uses CAMS Europe (0.1°); Asia uses CAMS global (0.4°, 3-hourly, interpolated to hourly by Open-Meteo).
   Skill against CAMS in the two regions is not like for like.
-- **The honest test of the graph is the LightGBM row**: same inputs, no neighbours.
 - The main test period has no winter in it; the winter test below covers that.
+
+### All horizons, all test sets
+
+<!-- results:run3_overall:start -->
+| Stations | Period | Plume | LightGBM | Plume vs LightGBM | Plume, second run's inputs | Plume vs second run's inputs | Plume, weather that happened | Cost of forecast weather | Persistence |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Europe | Aug to Oct 2026 | 2.462 ±0.007 | 2.559 | -3.8% | 2.578 | -4.5% | 2.444 | +0.7% | 3.486 |
+| Europe | Dec 2025 to Feb 2026 | 5.488 ±0.014 | 5.627 | -2.5% | not run |  | 5.412 | +1.4% | 7.328 |
+| Asia | Aug to Oct 2026 | 4.344 ±0.020 | 4.515 | -3.8% | 4.401 | -1.3% | 4.317 | +0.6% | 5.645 |
+| Asia | Dec 2025 to Feb 2026 | 6.984 ±0.035 | 7.276 | -4.0% | not run |  | 6.925 | +0.9% | 9.616 |
+| India (59 stations) | Aug to Oct 2026 | 7.493 ±0.007 | 7.649 | -2.0% | 7.617 | -1.6% | 7.465 | +0.4% | 9.965 |
+| India (59 stations) | Dec 2025 to Feb 2026 | 16.674 ±0.102 | 17.648 | -5.5% | not run |  | 16.577 | +0.6% | 23.548 |
+| Europe, background (435 stations) | Aug to Oct 2026 | 2.339 ±0.005 | 2.446 | -4.4% | 2.457 | -4.8% | 2.324 | +0.6% | 3.334 |
+| Europe, background (435 stations) | Dec 2025 to Feb 2026 | 5.201 ±0.015 | 5.349 | -2.8% | not run |  | 5.129 | +1.4% | 6.923 |
+| Europe, traffic (154 stations) | Aug to Oct 2026 | 2.589 ±0.010 | 2.690 | -3.8% | 2.717 | -4.7% | 2.560 | +1.1% | 3.710 |
+| Europe, traffic (154 stations) | Dec 2025 to Feb 2026 | 5.856 ±0.017 | 6.019 | -2.7% | not run |  | 5.752 | +1.8% | 7.924 |
+| Europe, industrial (57 stations) | Aug to Oct 2026 | 2.567 ±0.007 | 2.651 | -3.1% | 2.653 | -3.2% | 2.552 | +0.6% | 3.543 |
+| Europe, industrial (57 stations) | Dec 2025 to Feb 2026 | 4.573 ±0.004 | 4.724 | -3.2% | not run |  | 4.510 | +1.4% | 6.339 |
+
+_Mean absolute error over all 24 horizons, µg/m³. Plume rows: mean of three seeds. "Cost of forecast weather": how much higher Plume's error is with the forecast weather than with the weather that happened. The winter test has no second-run-inputs model._
+<!-- results:run3_overall:end -->
 
 ### Winter (December 2025 to February 2026)
 
 Models trained only on data to August 2025, so they never saw this winter. Not comparable with the main
 table: the training period is eight months shorter.
 
-<!-- results:winter:start -->
-**Europe** (MAE, µg/m³, December 2025 to February 2026; models trained on data to August 2025)
+<!-- results:run3_winter:start -->
+**Europe** (MAE, µg/m³, December 2025 to February 2026; models trained on data to August 2025; forecast weather)
 
 | Model | 1 h | 3 h | 6 h | 12 h | 24 h | Skill vs persistence at 24 h |
 |---|---:|---:|---:|---:|---:|---:|
-| Plume graph model | 2.55 ±0.00 | **4.10 ±0.00** | **5.17 ±0.01** | **6.15 ±0.00** | 7.10 ±0.01 | +14.8% |
-| LightGBM (no graph) | **2.54** | 4.17 | 5.29 | 6.25 | **7.07** | +15.1% |
-| Persistence | 2.69 | 4.83 | 6.60 | 7.98 | 8.32 | reference |
-| Seasonal naive | 8.25 | 8.27 | 8.30 | 8.31 | 8.32 | +0.0% |
-| CAMS via Open-Meteo | 7.99 | 7.99 | 7.99 | 7.98 | 7.97 | +4.2% |
+| Plume graph model | **2.52 ±0.00** | **4.01 ±0.01** | **4.97 ±0.02** | **5.80 ±0.02** | **6.48 ±0.01** | +22.1% |
+| LightGBM (no graph, same inputs) | 2.52 | 4.12 | 5.16 | 5.93 | 6.53 | +21.5% |
+| Persistence | 2.69 | 4.83 | 6.60 | 7.97 | 8.32 | reference |
+| Seasonal naive | 8.24 | 8.27 | 8.29 | 8.31 | 8.32 | +0.0% |
+| CAMS via Open-Meteo | 7.98 | 7.98 | 7.98 | 7.97 | 7.97 | +4.2% |
+| Plume given the weather that happened (not a forecast) | 2.51 ±0.00 | 3.98 ±0.01 | 4.92 ±0.01 | 5.72 ±0.02 | 6.35 ±0.01 | +23.6% |
 
-**Asia** (MAE, µg/m³, December 2025 to February 2026; models trained on data to August 2025)
+**Asia** (MAE, µg/m³, December 2025 to February 2026; models trained on data to August 2025; forecast weather)
 
 | Model | 1 h | 3 h | 6 h | 12 h | 24 h | Skill vs persistence at 24 h |
 |---|---:|---:|---:|---:|---:|---:|
-| Plume graph model | 3.53 ±0.02 | **5.70 ±0.05** | **7.06 ±0.06** | **7.86 ±0.05** | **8.48 ±0.07** | +15.0% |
-| LightGBM (no graph) | **3.48** | 5.80 | 7.13 | 7.91 | 8.49 | +14.8% |
+| Plume graph model | **3.43 ±0.01** | **5.40 ±0.02** | **6.53 ±0.06** | **7.39 ±0.03** | **7.93 ±0.01** | +20.4% |
+| LightGBM (no graph, same inputs) | 3.45 | 5.66 | 6.99 | 7.65 | 8.09 | +18.9% |
 | Persistence | 3.75 | 6.82 | 9.14 | 10.22 | 9.97 | reference |
 | Seasonal naive | 9.76 | 9.86 | 9.93 | 9.97 | 9.97 | +0.0% |
 | CAMS via Open-Meteo | 13.31 | 13.30 | 13.29 | 13.26 | 13.22 | -32.6% |
+| Plume given the weather that happened (not a forecast) | 3.42 ±0.01 | 5.39 ±0.03 | 6.49 ±0.06 | 7.31 ±0.03 | 7.85 ±0.00 | +21.3% |
 
-<!-- results:winter:end -->
+<!-- results:run3_winter:end -->
 
-### Does the wind-aware graph help?
+### Which inputs were kept
+
+<!-- results:run3_selection:start -->
+| Input group | What it adds | Compared with | Validation loss | Change | Kept |
+|---|---|---|---:|---:|---|
+| none | The second run's inputs | | 0.3273 | | |
+| cal | Local time of day and week for each hour ahead | none | 0.3258 | -0.46% | no |
+| fwx | Forecast weather for each hour ahead | cal | 0.3193 | -1.99% | yes |
+| cams | CAMS PM2.5, past 48 h and 7-day mean | cal | 0.3237 | -0.66% | yes |
+| site | Elevation, terrain, city size and distance | cal | 0.3250 | -0.26% | no |
+| events | Public holidays and fireworks nights | cal | 0.3259 | +0.02% | no |
+
+_Bar: 0.5% lower validation loss (pinball, both regions, seed 0). Kept: fwx, cams._
+<!-- results:run3_selection:end -->
+
+### Does the wind-aware graph help? (second run, not repeated)
 
 <!-- results:ablation:start -->
 | Region | Variant | Seeds | Mean MAE over 24 horizons | 1 h | 6 h | 24 h | vs no graph |
@@ -123,12 +174,17 @@ The interpretation, with its caveats, is in [REPORT.md](REPORT.md#ablation-does-
 
 ### Calibration (share of measurements inside P10 to P90; target 80%)
 
-<!-- results:calibration:start -->
-| Region | 1 h | 3 h | 6 h | 12 h | 24 h | Mean over 24 h | Below P10 | Above P90 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Europe | 81.1% | 81.0% | 80.8% | 80.8% | 80.9% | 80.8% | 10.5% | 8.6% |
-| Asia | 79.2% | 79.9% | 80.3% | 80.5% | 80.7% | 80.3% | 10.0% | 9.8% |
-<!-- results:calibration:end -->
+The model in the app, over the replay. Per-horizon calibration over the whole test period was measured for
+the second run only (in [REPORT.md](REPORT.md#calibration-second-run)).
+
+<!-- results:replay:start -->
+| Region | Forecast hours scored | Plume P50 | LightGBM | Persistence | Inside P10 to P90 |
+|---|---:|---:|---:|---:|---:|
+| Europe | 3,575,585 | 2.565 | 2.647 | 3.608 | 80.6% |
+| Asia | 1,998,377 | 4.734 | 4.777 | 6.169 | 79.1% |
+
+_The model in the app (third run, seed 0), over the replay: the last 56 days of the test period, a forecast every 6 hours. From `results/replay_check.json`._
+<!-- results:replay:end -->
 
 ## Run it
 
