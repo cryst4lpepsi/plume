@@ -5,7 +5,11 @@ same variables from Open-Meteo's forecast API (its past hours are the model's ow
 forecasts): ECMWF IFS for wind, temperature, dew point and precipitation, as ERA5 is ECMWF's reanalysis, and
 GFS for boundary-layer height, which the IFS feed does not carry. DECISIONS.md has the check of what this
 swap costs. PM2.5 comes from OpenAQ (API key in OPENAQ_API_KEY) and the EEA's up-to-date feed (no key),
-fires from NASA FIRMS (FIRMS_MAP_KEY)."""
+fires from NASA FIRMS (FIRMS_MAP_KEY).
+
+Models of the third run also read the weather of each hour ahead and CAMS PM2.5 of the past days; both come
+from the same sources their validation and test read, limited to what was published by the issue time:
+weather_ahead and cams_recent."""
 import io, json, os, time, urllib.error, urllib.parse, urllib.request, zipfile
 from pathlib import Path
 import numpy as np
@@ -69,6 +73,29 @@ def weather(lat, lon, start, end, base=FORECAST):
         # an hour missing in one feed is filled from its neighbours; a column with no data at all stays NaN
         out[k] = pd.DataFrame(a).interpolate(limit_direction="both").to_numpy(np.float32)[:, inv]
     return out
+
+
+def weather_ahead(lat, lon, issue, hours=24):
+    """The weather of the `hours` after `issue` at each station as ECMWF IFS forecast it one and two days
+    before each valid hour (Open-Meteo previous runs, the archive plume_data.fcwx read for validation and
+    test; the two-day-old run of an hour ahead had started long before the issue). Returns {1: a, 2: a}, a
+    mapping each of plume_data.fcwx.VARS to [hours, N] float32 in Open-Meteo units (NaN where the archive
+    has a gap), and the number of requests made. Stations in one 0.25 degree cell share it, as in fcwx."""
+    from plume_data.fcwx import fetch, VARS, LEADS
+    lat, lon = np.asarray(lat, float), np.asarray(lon, float)
+    cells, inv = np.unique(np.stack([np.round(lat / GRID) * GRID, np.round(lon / GRID) * GRID], 1), axis=0, return_inverse=True)
+    inv = inv.ravel()
+    day = lambda t: str(np.datetime64(t, "D"))
+    start, end = day(issue + np.timedelta64(1, "h")), day(issue + np.timedelta64(hours, "h"))
+    off = int((issue + np.timedelta64(1, "h") - np.datetime64(start, "h")).astype(int))
+    v, n = [], 0
+    for i in range(0, len(cells), BATCH):
+        v.append(fetch(cells[i:i + BATCH, 0], cells[i:i + BATCH, 1], start, end)[..., off:off + hours]); n += 1   # [cells, lead x var, hours]
+    v = np.concatenate(v)
+    # the archive training read holds precipitation to 0.1 mm; the API now serves 0.01 mm: rounded as it was
+    pr = [k * len(VARS) + VARS.index("precipitation") for k in range(len(LEADS))]
+    v[:, pr] = np.round(v[:, pr], 1)
+    return {lead: {var: v[inv, k * len(VARS) + j].T.copy() for j, var in enumerate(VARS)} for k, lead in enumerate(LEADS)}, n
 
 
 # ---- PM2.5 -------------------------------------------------------------------------------------------
@@ -197,30 +224,84 @@ def published(url):
         raise
 
 
+def newest_run(model, at, cutoff, back_days=4):
+    """Start (datetime64[h]) of the newest CAMS run that started at or before `at` and was published by
+    `cutoff`, or None if none of the last `back_days` days qualifies."""
+    step = CAMS_EVERY[model]
+    init = at - np.timedelta64(int(at.astype(int)) % step, "h")
+    for _ in range(back_days * 24 // step):
+        when = published(CAMS_RUN.format(model=model, t=pd.Timestamp(str(init))))
+        if when is not None and when <= np.datetime64(cutoff, "s"):
+            return init
+        init -= np.timedelta64(step, "h")
+    return None
+
+
+def _om_cells(url, cells, lo, hi):
+    """[cells, hi - lo] values of time steps lo..hi-1 at the grid cells (i_lat, j_lon) of one .om file, or
+    None when the file holds fewer than hi steps."""
+    import tempfile
+    import omfiles
+    with tempfile.TemporaryDirectory() as tmp:
+        f = Path(tmp) / "f.om"
+        f.write_bytes(http(url, timeout=300))
+        r = omfiles.OmFileReader(str(f))
+        try:
+            if hi > r.shape[2]:
+                return None
+            return np.stack([np.asarray(r[int(i), int(j), lo:hi], np.float32) for i, j in cells])
+        finally:
+            r.close()
+
+
 def cams_forecast(model, lat, lon, issue, cutoff, hours=24, back_days=4):
     """CAMS PM2.5 [N, hours] for the hours after `issue`, from the newest run that started at or before the
     issue and was published by `cutoff` (when Plume's own forecast is made), so CAMS is scored on a forecast it
     really had. Returns (values, run start) or (None, None) if no run qualifies."""
-    import tempfile
-    import pandas as pd
-    import omfiles
     from plume_data.om_fetch import cells_for
-    step = CAMS_EVERY[model]
-    init = issue - np.timedelta64(int(issue.astype(int)) % step, "h")
-    for _ in range(back_days * 24 // step):
-        url = CAMS_RUN.format(model=model, t=pd.Timestamp(str(init)))
-        when = published(url)
-        if when is not None and when <= np.datetime64(cutoff, "s"):
-            with tempfile.TemporaryDirectory() as tmp:
-                f = Path(tmp) / "run.om"
-                f.write_bytes(http(url, timeout=300))
-                r = omfiles.OmFileReader(str(f))
-                cells, inv = cells_for(model, np.stack([np.asarray(lat), np.asarray(lon)], 1))
-                lead = int((issue - init).astype(int))
-                if lead + hours >= r.shape[2]:
-                    return None, None
-                v = np.stack([np.asarray(r[int(i), int(j), lead + 1:lead + 1 + hours], np.float32) for i, j in cells])
-                r.close()
-            return v[inv], str(init)
-        init -= np.timedelta64(step, "h")
-    return None, None
+    init = newest_run(model, issue, cutoff, back_days)
+    if init is None:
+        return None, None
+    cells, inv = cells_for(model, np.stack([np.asarray(lat), np.asarray(lon)], 1))
+    lead = int((issue - init).astype(int))
+    v = _om_cells(CAMS_RUN.format(model=model, t=pd.Timestamp(str(init))), cells, lead + 1, lead + 1 + hours)
+    return (None, None) if v is None else (v[inv], str(init))
+
+
+CAMS_CHUNK = "https://openmeteo.s3.amazonaws.com/data/{model}/pm2_5/chunk_{c}.om"
+
+
+def cams_recent(model, lat, lon, start, end, cutoff, back_days=4):
+    """CAMS PM2.5 [hours, N] at each station for the hours start..end (both included), as the third run's
+    models read it, limited to what was published by `cutoff`.
+
+    Training read Open-Meteo's continuous CAMS series (plume_data.om_fetch), where each hour holds the newest
+    run that had started by then. Here the hours before the newest run published by the cutoff come from that
+    same series: no later run covers them, so they are what was known then. The hours from that run's start
+    on come from the run itself, at longer leads than the series would show later. Returns (values, run
+    start, files downloaded)."""
+    from plume_data.om_fetch import cells_for, MODELS
+    chunk_h = MODELS[model][0]
+    cells, inv = cells_for(model, np.stack([np.asarray(lat), np.asarray(lon)], 1))
+    hrs = np.arange(start, end + np.timedelta64(1, "h"), dtype="datetime64[h]")
+    out = np.full((len(hrs), len(cells)), np.nan, np.float32)
+    init = newest_run(model, end, cutoff, back_days)
+    if init is None:
+        raise RuntimeError(f"no {model} run published by {cutoff}")
+    files = 0
+    late = hrs >= init
+    if late.any():
+        lead = (hrs[late] - init).astype(int)
+        v = _om_cells(CAMS_RUN.format(model=model, t=pd.Timestamp(str(init))), cells, int(lead[0]), int(lead[-1]) + 1); files += 1
+        if v is None:
+            raise RuntimeError(f"{model} run {init} is too short")
+        out[late] = v.T
+    h = hrs.astype(np.int64)
+    for c in np.unique(h[~late] // chunk_h):
+        rows = np.where(~late & (h // chunk_h == c))[0]
+        lo = int(h[rows[0]] - c * chunk_h)
+        v = _om_cells(CAMS_CHUNK.format(model=model, c=int(c)), cells, lo, lo + len(rows)); files += 1
+        if v is None:
+            raise RuntimeError(f"{model} chunk {c} is too short")
+        out[rows] = v.T
+    return out[:, inv], str(init), files

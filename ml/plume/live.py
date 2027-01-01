@@ -19,7 +19,15 @@ Writes into --out:
   globe/{region}/*        the live window in the replay's binary format (obs, wind, fc, att), so the Globe and
                           the Terminal can show it: 72 h measured and 24 h ahead, with every issue of the last
                           48 hours
-Needs OPENAQ_API_KEY and FIRMS_MAP_KEY. ml/plume/live_stations.json says where each station's readings come from."""
+Needs OPENAQ_API_KEY and FIRMS_MAP_KEY. ml/plume/live_stations.json says where each station's readings come from.
+
+A bundle records the optional input groups its model was trained with (meta "inputs"; none for the second
+run). Of those, live forecasts support the third run's two:
+  fwx   the weather of each hour ahead, as ECMWF IFS forecast it one day before the valid hour for the first
+        17 hours and two days before beyond that (the rule validation and test used; plume.train.FC_SWITCH)
+  cams  CAMS PM2.5 over the 48 h window and its 7-day mean, from what was published by the issue time
+Both are built with the same functions as in training (plume.data.scaled_forecast, plume.data.cams_channels).
+Every issued forecast records the model that made it (the bundle's tag), and so does each score."""
 import argparse, json, os, time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,11 +35,10 @@ import numpy as np
 import pandas as pd
 import torch
 from .config import L_IN, HORIZON, to_z, from_z
-from .data import rolling_mean
+from .data import rolling_mean, cams_channels, scaled_forecast, scaled_weather
 from .metrics import THRESHOLDS
 from .predict import read
-from .model import PlumeNet
-from .train import Region
+from .train import Region, build_model
 from . import live_sources as src
 from . import bias
 from plume_data.prepare import clean, interp_short
@@ -42,6 +49,8 @@ CAMS_MODEL = {"europe": "cams_europe", "asia": "cams_global"}
 BACK = 72                 # hours of readings fetched before the issue: 48 h of model input, and the two days being scored
 KEEP_DAYS, SCORE_DAYS = 3, 2
 STEP, LAG = 6, 3          # an issue every 6 hours, made 3 hours after its issue time
+LIVE_INPUTS = ("fwx", "cams")   # optional input groups a live forecast can build
+CAMS_BACK = 167           # hours of CAMS before the window, so its first row has a full 7-day mean
 
 
 def latest_issue(now=None):
@@ -119,17 +128,53 @@ def inputs(meta, raw, t0, hours, wx, fires):
     return dict(X=X, pm=pm, observed=valid & ~filled, anchor=anchor, age=age, wind=wind)
 
 
-def forecast(meta, weights, static, d, t):
-    """[N, 24, 3] ug/m3 issued at row t of the window, and the learned edge weights [E] as 0-255 (as plume.export)."""
+def cams_inputs(cams, hours, fill):
+    """XE [hours, N, 4] for the window from CAMS PM2.5 [CAMS_BACK + hours, N] (ug/m3, the window and the
+    hours before it), as plume.data.optional_inputs builds it; gaps take `fill`. The event channels, which
+    no live model uses, are zero."""
+    c = cams_channels(cams, fill)[-hours:]
+    return np.concatenate([c, np.zeros(c.shape[:2] + (2,), np.float32)], -1)
+
+
+def fwx_inputs(ahead, fallback):
+    """FX [24, N, 2, 5]: the weather of the hours ahead as forecast one and two days before (ahead, from
+    live_sources.weather_ahead), scaled as plume.data.forecast_weather scales it. A gap in the archive is
+    filled from the neighbouring hours of the same run, then from the other run, then from `fallback`
+    [24, N, 5] (the latest forecast, already scaled). Returns FX and the number of values filled."""
+    FX = np.stack([scaled_forecast(ahead[lead]) for lead in (1, 2)], 2)
+    gaps = int(np.isnan(FX).sum())
+    if gaps:
+        T, N = FX.shape[:2]
+        FX = pd.DataFrame(FX.reshape(T, -1)).interpolate(limit_direction="both").to_numpy(np.float32, copy=True).reshape(FX.shape)
+        FX[:, :, 0] = np.where(np.isnan(FX[:, :, 0]), FX[:, :, 1], FX[:, :, 0])
+        FX[:, :, 1] = np.where(np.isnan(FX[:, :, 1]), FX[:, :, 0], FX[:, :, 1])
+        FX = np.where(np.isnan(FX), fallback[:, :, None, :], FX)
+    return FX.astype(np.float32), gaps
+
+
+def forecast(meta, weights, static, d, t, fx=None):
+    """[N, 24, 3] ug/m3 issued at row t (the last) of the window, and the learned edge weights [E] as 0-255
+    (as plume.export). d also holds XE when the model reads CAMS; fx [24, N, 2, 5] the hours ahead when it
+    reads their weather. The hours ahead go through plume.train.Region.ahead, as in validation and test."""
+    inputs = tuple(meta.get("inputs", ()))
     pad = lambda a, fill: np.concatenate([a, np.full((HORIZON,) + a.shape[1:], fill, a.dtype)])
     dd = {**static, **{k: pad(v, np.nan if v.dtype.kind == "f" else False) for k, v in d.items()}}
-    dd["X"] = np.nan_to_num(dd["X"]); dd["wind"] = np.nan_to_num(dd["wind"])
-    model = PlumeNet(meta["hidden"], meta["layers"], meta["mode"])
+    for k in ("X", "wind", "XE"):
+        if k in dd:
+            dd[k] = np.nan_to_num(dd[k])
+    if "fwx" in inputs:
+        T, N = d["X"].shape[:2]
+        assert t == T - 1 and fx is not None and fx.shape == (HORIZON, N, 2, 5)
+        dd["FX"] = np.concatenate([np.full((T, N, 2, 5), np.nan, np.float32), fx])
+        dd["FUT"] = np.zeros((T + HORIZON, N, 11), np.float32)     # Region.ahead replaces the weather columns with FX
+        dd["FUT"][T:, :, 4:9] = fx[:, :, 0]
+    model = build_model(meta["hidden"], meta["layers"], meta["mode"], inputs)
     model.load_state_dict({k: torch.from_numpy(v) for k, v in weights.items()}); model.eval()
-    R = Region(meta["region"], d=dd)
+    R = Region(meta["region"], d=dd, inputs=inputs)
     with torch.no_grad():
-        x, anchor, has, age, wind, _, _ = R.batch(torch.as_tensor([t]))
-        q, w = model(x, R.static, anchor, has, age, R.g, wind)
+        tt = torch.as_tensor([t])
+        x, anchor, has, age, wind, _, _ = R.batch(tt)
+        q, w = model(x, R.static, anchor, has, age, R.g, wind, R.ahead(tt))
     att = np.zeros(len(static["src"]), np.uint8) if w is None else np.clip(np.rint(w[0].numpy() * 255), 0, 255).astype(np.uint8)
     return from_z(q[0].numpy()), att
 
@@ -206,20 +251,27 @@ def main(argv=None):
     sources = json.loads(STATIONS.read_text())
     key_oaq, key_firms = os.environ["OPENAQ_API_KEY"], os.environ["FIRMS_MAP_KEY"]
     day = lambda t: str(t.astype("datetime64[D]"))
-    issued, latest, cover = {}, {}, {}
+    issued, latest, cover, used = {}, {}, {}, set()
     bias_f, scores_f = out / "bias.json", out / "scores.json"
     learned = bias.load(bias_f)
+    models = {r: read(Path(a.bundles) / f"plume-{r}.npz")[0]["tag"] for r in REGIONS}
+    if learned.get("models") != models:     # a new model: its biases are its own, so learning and the test restart
+        learned = {"models": models, "since": f"{issue}:00Z"}
     scores = json.loads(scores_f.read_text()) if scores_f.exists() else {}
     verdict = bias.decide(scores, learned.get("since", ""))   # on the scores so far, before this run adds any
     for region in REGIONS:
         meta, d, weights = read(Path(a.bundles) / f"plume-{region}.npz")
         st = meta["stations"]
+        groups = tuple(meta.get("inputs", ()))
+        assert set(groups) <= set(LIVE_INPUTS), f"{region}: live forecasts cannot build the inputs {sorted(set(groups) - set(LIVE_INPUTS))}"
+        used |= set(groups)
         static = {k: d[k] for k in ("lat", "lon", "src", "dst", "dist", "bear")}
         raw, origin = readings(st, sources, t0, hours, key_oaq)
         print(f"{region}: readings {time.time() - t_run:.0f}s", flush=True)
         wx = src.weather(static["lat"], static["lon"], day(t0), day(issue + np.timedelta64(HORIZON, "h")))
         off = int((t0 - np.datetime64(day(t0), "h")).astype(int))
         ahead = np.stack([wx["u"], wx["v"]], -1)[off + hours:off + hours + HORIZON]      # forecast wind, for the globe only
+        later = {k: v[off + hours:off + hours + HORIZON] for k, v in wx.items()}          # the latest forecast of the hours ahead
         wx = {k: v[off:off + hours] for k, v in wx.items()}
         try:
             fires = src.firms_detections(region, key_firms, days=5)
@@ -227,12 +279,36 @@ def main(argv=None):
             print(f"FIRMS failed for {region}, fire features are zero this run: {e}", flush=True)
             fires = tuple(np.array([], t) for t in ("datetime64[h]", np.float32, np.float32, np.float32))
         D = inputs(meta, raw, t0, hours, wx, fires)
-        q, att = forecast(meta, weights, static, D, hours - 1)
+        missing, fx = [], None
+        if "cams" in groups:
+            # gaps take the median of the bundle's CAMS (training: the median of all its CAMS hours)
+            fill = float(from_z(np.median(d["XE"][..., 0])))
+            try:
+                c, c_run, files = src.cams_recent(CAMS_MODEL[region], static["lat"], static["lon"],
+                                                  t0 - np.timedelta64(CAMS_BACK, "h"), issue, cutoff=issue)
+                print(f"{region}: CAMS inputs from the series and run {c_run} ({files} files), {int(np.isnan(c).sum())} gaps {time.time() - t_run:.0f}s", flush=True)
+            except Exception as e:      # the model still runs, on a flat CAMS: marked in the forecast
+                print(f"CAMS inputs for {region} not available, filled with the median: {e}", flush=True)
+                c = np.full((CAMS_BACK + hours, len(st)), np.nan, np.float32); missing.append("cams")
+            D["XE"] = cams_inputs(c, hours, fill)
+        if "fwx" in groups:
+            mag = lambda t: np.exp(17.625 * t / (243.04 + t))
+            fallback = scaled_weather(later["u"], later["v"], later["t2"], np.clip(mag(later["td"]) / mag(later["t2"]), 0, 1), later["pr"])
+            try:
+                fa, n_req = src.weather_ahead(static["lat"], static["lon"], issue)
+                fx, gaps = fwx_inputs(fa, fallback)
+                print(f"{region}: weather ahead from earlier runs ({n_req} requests), {gaps} gaps filled {time.time() - t_run:.0f}s", flush=True)
+            except Exception as e:      # the latest forecast instead: marked in the forecast
+                print(f"Earlier forecasts for {region} not available, using the latest forecast: {e}", flush=True)
+                fx = np.repeat(fallback[:, :, None], 2, 2); missing.append("fwx")
+        q, att = forecast(meta, weights, static, D, hours - 1, fx)
         print(f"{region}: weather, fires and forecast {time.time() - t_run:.0f}s", flush=True)
         anchor = from_z(D["anchor"][-1])
         ids = [s["id"] for s in st]
         q_bc = bias.correct(learned, region, ids, q)
-        issued[region] = dict(ids=ids, p=r1(q), p_bc=r1(q_bc), persistence=r1(anchor), att=att.tolist())
+        issued[region] = dict(model=meta["tag"], ids=ids, p=r1(q), p_bc=r1(q_bc), persistence=r1(anchor), att=att.tolist())
+        if missing:
+            issued[region]["inputs_missing"] = missing
         shown = q_bc if verdict["published"] else q
         try:
             cams, run = src.cams_forecast(CAMS_MODEL[region], static["lat"], static["lon"], issue, issue + np.timedelta64(LAG, "h"))
@@ -272,12 +348,13 @@ def main(argv=None):
             bc = np.array(R["p_bc"], np.float64)[ok][..., 1] if "p_bc" in R else None
             y = pm[row + 1:row + 1 + HORIZON][:, cols[ok]].T
             o = observed[row + 1:row + 1 + HORIZON][:, cols[ok]].T
-            entry["regions"][region] = score(p, an, y, o, cm, bc)
+            tag = {"model": R["model"]} if "model" in R else {}       # forecasts from before this field have none
+            entry["regions"][region] = {**score(p, an, y, o, cm, bc), **tag}
             if region == "asia":
                 india = np.array([c == "IN" for c in iso])[cols[ok]]
                 sub = lambda a: None if a is None else a[india]
-                entry["regions"]["india"] = score(p[india], an[india], y[india], o[india], sub(cm), sub(bc))
-            if entry["final"]:          # learn each station's bias from the uncorrected forecast's final score
+                entry["regions"]["india"] = {**score(p[india], an[india], y[india], o[india], sub(cm), sub(bc)), **tag}
+            if entry["final"] and R.get("model") == models[region]:   # learn from this model's uncorrected final scores
                 bias.update(learned, region, [int(i) for i in np.array(R["ids"])[ok]], p[..., 1], y, o)
         scores[P["issue"]] = entry
     scores = dict(sorted(scores.items())[-480:])        # 120 days of 6-hourly issues
@@ -291,7 +368,8 @@ def main(argv=None):
     recent = {k: v for k, v in list(scores.items())[-120:]}   # the last 30 days
     (out / "latest.json").write_text(json.dumps(dict(
         issue=f"{issue}:00Z", generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"), coverage=cover,
-        weather="ECMWF IFS (wind, temperature, dew point, precipitation) and GFS (boundary-layer height) via Open-Meteo",
+        weather="ECMWF IFS (wind, temperature, dew point, precipitation) and GFS (boundary-layer height) via Open-Meteo"
+                + ("; the hours ahead as IFS forecast them one and two days before" if "fwx" in used else ""),
         regions=latest, scores=recent, globe=globe, bias=dict(verdict, since=learned["since"])), separators=(",", ":")))
     for old in (out / "forecasts").glob("*.json"):
         if old.stem < str(issue - np.timedelta64(24 * KEEP_DAYS, "h")):

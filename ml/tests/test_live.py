@@ -91,3 +91,111 @@ def test_live_scores_count_warnings_of_polluted_hours():
     assert s["exceed"]["50"]["plume"] == [6, 0, 18]                  # every event caught, 18 false alarms
     assert s["exceed"]["50"]["persistence"] == [0, 6, 0]             # persistence held 30: missed them all
     assert s["exceed"]["75"]["cams"] == [0, 6, 0]
+
+
+# ---- the third run's inputs: built live exactly as training built them ------------------------------
+
+def _training_optional_inputs(monkeypatch, tmp_path, cams, lat, lon):
+    """plume.data.optional_inputs on synthetic stations, with no events, site file or forecast archive."""
+    import plume.data as pdata
+    monkeypatch.setattr(pdata.ev, "events", lambda st, t0, nh: np.zeros((nh, len(st), 2), np.float32))
+    monkeypatch.setattr(pdata, "SITE", tmp_path / "none.json")
+    n = len(lat)
+    st = [dict(id=i) for i in range(n)]
+    z = np.zeros((NH, n), np.float32)
+    return pdata.optional_inputs(st, cams, np.zeros((NH, n, 4), np.float32), z, z, z, z, z, np.asarray(lat), np.asarray(lon))
+
+
+def test_live_cams_inputs_match_training(monkeypatch, tmp_path):
+    from plume.live import cams_inputs, CAMS_BACK, BACK
+    import plume.data as pdata
+    monkeypatch.setattr(pdata, "forecast_weather", lambda lat, lon: None)
+    rng = np.random.default_rng(0)
+    cams = rng.gamma(2.0, 10.0, (NH, 3)).astype(np.float32)
+    cams[rng.random(cams.shape) < 0.01] = np.nan                       # gaps take the median in both
+    XE = _training_optional_inputs(monkeypatch, tmp_path, cams, [50.0, 51.0, 28.6], [10.0, 11.0, 77.2])["XE"]
+    hours, t = BACK + 1, 9000                                           # the window ends at the issue row t
+    live = cams_inputs(cams[t + 1 - hours - CAMS_BACK:t + 1], hours, float(np.nanmedian(cams)))
+    assert live.shape == (hours, 3, 4)
+    assert np.allclose(live[..., :2], XE[t + 1 - hours:t + 1, :, :2], atol=1e-5)
+
+
+def test_live_weather_ahead_matches_training(monkeypatch, tmp_path):
+    """The archived forecasts as the test set read them (plume.data.forecast_weather) against the live path
+    (live_sources.weather_ahead -> live.fwx_inputs), both fed from the same synthetic archive."""
+    import json
+    import plume.data as pdata
+    import plume_data.fcwx as fcwx
+    from plume.config import T0, HORIZON
+    from plume.live import fwx_inputs
+    from plume.live_sources import weather_ahead
+    lat, lon = np.array([50.10, 50.12, 28.61]), np.array([10.20, 10.22, 77.21])     # the first two share a cell
+    cells = np.unique(np.round(np.stack([lat, lon], 1) / 0.25) * 0.25, axis=0)
+    rng = np.random.default_rng(1)
+    arr = {}
+    for lead in (1, 2):
+        t2 = rng.uniform(-5, 30, (len(cells), NH))
+        a = dict(wind_speed_10m=rng.uniform(0, 12, t2.shape), wind_direction_10m=rng.uniform(0, 360, t2.shape),
+                 temperature_2m=t2, dew_point_2m=t2 - rng.uniform(0, 10, t2.shape), precipitation=np.round(rng.exponential(0.3, t2.shape), 1))   # 0.1 mm, as archived
+        for v, x in a.items():
+            arr[lead, v] = x.astype(np.float16)
+            np.save(tmp_path / f"d{lead}_{v}.npy", arr[lead, v])
+    (tmp_path / "cells.json").write_text(json.dumps(cells.tolist()))
+    monkeypatch.setattr(pdata, "FCWX", tmp_path)
+    FX = pdata.forecast_weather(lat, lon)                               # [NH, N, 2, 5], what validation and test read
+
+    def fake_fetch(la, lo, start, end):                                 # the previous-runs API, served from the archive
+        idx = [int(np.where((cells[:, 0] == x) & (cells[:, 1] == y))[0][0]) for x, y in zip(la, lo)]
+        h0 = int((np.datetime64(start, "h") - T0).astype(int))
+        T = (np.datetime64(end) - np.datetime64(start)).astype(int) * 24 + 24
+        names = [(k, v) for k in fcwx.LEADS for v in fcwx.VARS]
+        return np.stack([[arr[k, v][i, h0:h0 + T].astype(np.float32) for k, v in names] for i in idx])
+    monkeypatch.setattr(fcwx, "fetch", fake_fetch)
+    for issue in ("2025-10-10T06", "2025-10-10T18"):                    # the hours ahead within one day, and across midnight
+        t = int((np.datetime64(issue, "h") - T0).astype(int))
+        ahead, n_req = weather_ahead(lat, lon, np.datetime64(issue, "h"))
+        live, gaps = fwx_inputs(ahead, np.zeros((HORIZON, 3, 5), np.float32))
+        assert n_req == 1 and gaps == 0 and live.shape == (HORIZON, 3, 2, 5)
+        assert np.allclose(live, FX[t + 1:t + 1 + HORIZON].astype(np.float32), rtol=2e-3, atol=2e-3)
+
+
+def test_fwx_gaps_are_filled_from_the_other_run_then_the_latest_forecast():
+    from plume.live import fwx_inputs
+    a = dict(wind_speed_10m=np.full((24, 2), 5.0), wind_direction_10m=np.full((24, 2), 90.0), temperature_2m=np.full((24, 2), 10.0),
+             dew_point_2m=np.full((24, 2), 5.0), precipitation=np.zeros((24, 2)))
+    b = {k: v.copy() for k, v in a.items()}
+    a["temperature_2m"][:, 0] = np.nan                                  # a whole station missing from the one-day run
+    for v in b.values():
+        v[:, 1] = np.nan                                                # and from the two-day run
+    c = {k: v.copy() for k, v in a.items()}
+    fx, gaps = fwx_inputs({1: a, 2: b}, np.full((24, 2, 5), 7.0, np.float32))
+    assert gaps > 0 and not np.isnan(fx).any()
+    assert np.allclose(fx[:, 0, 0], fx[:, 0, 1]) and np.allclose(fx[:, 1, 1], fx[:, 1, 0])
+    fx, _ = fwx_inputs({1: c, 2: {k: np.full((24, 2), np.nan) for k in a}}, np.full((24, 2, 5), 7.0, np.float32))
+    assert (fx[:, 0, :, 2] == 7.0).all()                                # nothing at all: the latest forecast
+
+
+def test_forecast_runs_second_and_third_run_models():
+    """A v2 bundle (no optional inputs) and a v3 one (fwx, cams) both give finite quantiles from live inputs."""
+    from plume.live import forecast, cams_inputs, CAMS_BACK, BACK
+    from plume.train import build_model
+    from plume.data import build_graph
+    n, hours = 4, BACK + 1
+    lat, lon = np.array([50.0, 50.5, 51.0, 49.5]), np.array([10.0, 10.5, 9.5, 11.0])
+    src_, dst, dist, bear, _ = build_graph(lat, lon, 300.0)
+    static = dict(lat=lat, lon=lon, src=src_, dst=dst, dist=dist, bear=bear)
+    rng = np.random.default_rng(2)
+    D = dict(X=rng.normal(0, 1, (hours, n, 14)).astype(np.float32), pm=np.full((hours, n), 10.0, np.float32),
+             observed=np.ones((hours, n), bool), anchor=np.zeros((hours, n), np.float32), age=np.zeros((hours, n), np.float32),
+             wind=rng.normal(0, 1, (hours, n, 6)).astype(np.float32))
+    for inputs in ((), ("fwx", "cams")):
+        torch.manual_seed(0)
+        m = build_model(16, 1, "wind", inputs)
+        meta = dict(region="europe", hidden=16, layers=1, mode="wind", inputs=list(inputs))
+        w = {k: v.numpy() for k, v in m.state_dict().items()}
+        d, fx = dict(D), None
+        if inputs:
+            d["XE"] = cams_inputs(rng.gamma(2, 10, (CAMS_BACK + hours, n)).astype(np.float32), hours, 20.0)
+            fx = rng.normal(0, 1, (24, n, 2, 5)).astype(np.float32)
+        q, att = forecast(meta, w, static, d, hours - 1, fx)
+        assert q.shape == (n, 24, 3) and np.isfinite(q).all() and att.shape == (len(src_),)

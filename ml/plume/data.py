@@ -142,6 +142,22 @@ def scaled_weather(u, v, t2, rh, pr):
     return np.stack([u / 5, v / 5, (t2 - 10) / 10, rh, np.log1p(np.maximum(pr, 0))], -1).astype(np.float32)
 
 
+def scaled_forecast(a):
+    """The five weather values as X carries them, [T, N, 5], from one archived forecast: a maps each of
+    FC_VARS (Open-Meteo names and units) to [T, N]. plume.live builds its hours ahead with this too."""
+    mag = lambda t: np.exp(17.625 * t / (243.04 + t))
+    spd, dirn = a["wind_speed_10m"], np.radians(a["wind_direction_10m"])
+    rh = np.clip(mag(a["dew_point_2m"]) / mag(a["temperature_2m"]), 0, 1)
+    return scaled_weather(-spd * np.sin(dirn), -spd * np.cos(dirn), a["temperature_2m"], rh, a["precipitation"])
+
+
+def cams_channels(cams, fill):
+    """CAMS PM2.5 [T, N] (ug/m3) -> [T, N, 2]: its z value and the mean of that over the last 168 hours (the
+    first two XE channels). Gaps take `fill` ug/m3. plume.live builds its CAMS inputs with this too."""
+    cz = to_z(np.maximum(np.nan_to_num(cams, nan=fill), 0)).astype(np.float32)
+    return np.stack([cz, rolling_mean(cz, 168)], -1)
+
+
 def fc_array(name):
     """data/fcwx/{name}.npy, or its halves {name}.part0.npy and .part1.npy (split by grid cell so each piece
     uploads under a 10 MB limit), joined back together."""
@@ -163,12 +179,8 @@ def forecast_weather(lat, lon):
     d = haversine(lat[:, None], lon[:, None], cells[None, :, 0], cells[None, :, 1])
     near, km = d.argmin(1), d.min(1)
     out = np.full((NH, len(lat), 2, 5), np.nan, np.float16)
-    mag = lambda t: np.exp(17.625 * t / (243.04 + t))
     for k, lead in enumerate((1, 2)):
-        a = {v: fc_array(f"d{lead}_{v}")[near].T.astype(np.float32) for v in FC_VARS}     # [T, N]
-        spd, dirn = a["wind_speed_10m"], np.radians(a["wind_direction_10m"])
-        rh = np.clip(mag(a["dew_point_2m"]) / mag(a["temperature_2m"]), 0, 1)
-        w = scaled_weather(-spd * np.sin(dirn), -spd * np.cos(dirn), a["temperature_2m"], rh, a["precipitation"])
+        w = scaled_forecast({v: fc_array(f"d{lead}_{v}")[near].T.astype(np.float32) for v in FC_VARS})     # [T, N, 5]
         w[:, km > 40] = np.nan
         out[:, :, k] = w.astype(np.float16)
     return out
@@ -176,9 +188,8 @@ def forecast_weather(lat, lon):
 
 def optional_inputs(st, cams, cal, u, v, t2, rh, pr, lat, lon):
     """The third run's optional input groups (see the module docstring)."""
-    cz = to_z(np.maximum(np.nan_to_num(cams, nan=np.nanmedian(cams)), 0)).astype(np.float32)
     events_ = ev.events(st, T0, NH)
-    XE = np.concatenate([cz[..., None], rolling_mean(cz, 168)[..., None], events_], -1).astype(np.float32)
+    XE = np.concatenate([cams_channels(cams, np.nanmedian(cams)), events_], -1).astype(np.float32)
     FUT = np.concatenate([cal, scaled_weather(u, v, t2, rh, pr), events_], -1).astype(np.float32)
     site = json.loads(SITE.read_text()) if SITE.exists() else {}
     elev = np.array([site.get(str(s["id"]), [0, 0])[0] for s in st], np.float32)
